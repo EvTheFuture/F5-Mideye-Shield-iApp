@@ -46,7 +46,7 @@
                     "name": "api_client_secret",
                     "field": "client_secret",
                     "label": "API Client Secret",
-                    "type": "string",
+                    "type": "password",
                     "required": true,
                     "display": "xlarge",
                     "default": ""
@@ -72,9 +72,10 @@
                 {
                     "name": "api_timeout",
                     "field": "timeout",
-                    "label": "API Timeout (ms)",
+                    "label": "API Timeout (ms, per HTTP request phase; sends and receive round up to seconds)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
                     "default": "2500"
                 },
@@ -84,6 +85,7 @@
                     "label": "API Token Safeguard (seconds shaved off token lifetime)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
                     "default": "30"
                 },
@@ -93,15 +95,17 @@
                     "label": "API Down Cache Time (seconds)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
                     "default": "5"
                 },
                 {
                     "name": "api_retry_after",
                     "field": "retry_after",
-                    "label": "API Retry After (seconds)",
+                    "label": "Event Report Retry After (seconds, at most 60)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
                     "default": "30"
                 }
@@ -114,7 +118,7 @@
                 {
                     "name": "disabled",
                     "field": "disabled",
-                    "label": "Bypass All Shield Checks",
+                    "label": "Bypass Scoring (allow every connection unchecked)",
                     "type": "choice",
                     "display": "small",
                     "default": "0",
@@ -138,24 +142,65 @@
             ]
         },
         {
+            "id": "vpatch",
+            "label": "Virtual Patching",
+            "fields": [
+                {
+                    "name": "vpatch_off",
+                    "field": "off",
+                    "label": "Turn Off Virtual Patching (check no request)",
+                    "type": "choice",
+                    "display": "small",
+                    "default": "0",
+                    "default_when_absent": true,
+                    "choices": [
+                        {"value": "1", "label": "Yes"},
+                        {"value": "0", "label": "No"}
+                    ]
+                },
+                {
+                    "name": "vpatch_monitor_only",
+                    "field": "monitor_only",
+                    "label": "Virtual Patching in Monitor Only (refuse no request)",
+                    "type": "choice",
+                    "display": "small",
+                    "default": "1",
+                    "default_when_absent": true,
+                    "choices": [
+                        {"value": "1", "label": "Yes"},
+                        {"value": "0", "label": "No"}
+                    ]
+                },
+                {
+                    "name": "vpatch_virtual_servers",
+                    "field": "virtual_servers",
+                    "label": "Virtual Servers with Virtual Patching",
+                    "type": "vs_multichoice",
+                    "display": "xlarge"
+                }
+            ]
+        },
+        {
             "id": "score",
             "label": "Score Thresholds and Caching",
             "fields": [
                 {
                     "name": "score_hard_deny",
                     "field": "hard_deny",
-                    "label": "Hard Deny Threshold (score at or above is denied)",
+                    "label": "Hard Deny Threshold (score 0-100; at or above is denied)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "small",
                     "default": "70"
                 },
                 {
                     "name": "score_warn",
                     "field": "warn",
-                    "label": "Warn Threshold (score at or above logs a warning)",
+                    "label": "Warn Threshold (score 0-100; at or above logs a warning)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "small",
                     "default": "40"
                 },
@@ -165,6 +210,7 @@
                     "label": "Connection Score Cache Time (seconds)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
                     "default": "300"
                 },
@@ -174,6 +220,7 @@
                     "label": "Login Score Cache Time (seconds)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
                     "default": "10"
                 },
@@ -183,8 +230,9 @@
                     "label": "Deny Score Cache Time (seconds, for blocked IPs)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "medium",
-                    "default": "86400"
+                    "default": "3600"
                 }
             ]
         },
@@ -195,9 +243,10 @@
                 {
                     "name": "pending_max",
                     "field": "max",
-                    "label": "Max Pending Connections per IP",
+                    "label": "Max Connections per IP Polling for a Score (the rest poll less often; below 1 = 10)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "small",
                     "default": "10"
                 },
@@ -207,6 +256,7 @@
                     "label": "Pending Poll Interval (ms)",
                     "type": "string",
                     "required": true,
+                    "validator": "NonNegativeNumber",
                     "display": "small",
                     "default": "100"
                 }
@@ -269,7 +319,7 @@
                 {
                     "name": "hssr_vs_ip",
                     "field": "vs_ip",
-                    "label": "Helper VS IP address (non-routable recommended, e.g. 192.0.2.2)",
+                    "label": "Helper VS IPv4 address (non-routable recommended, e.g. 192.0.2.2; IPv6 untested)",
                     "type": "string",
                     "required": true,
                     "display": "medium",
@@ -291,9 +341,23 @@
                     "optional": "hssr.mode == \"install\""
                 },
                 {
+                    "name": "hssr_tls_verify",
+                    "field": "tls_verify",
+                    "label": "Check the Shield API certificate",
+                    "type": "choice",
+                    "display": "xlarge",
+                    "default": "bundle",
+                    "runtime": false,
+                    "optional": "hssr.mode == \"install\"",
+                    "choices": [
+                        {"value": "bundle", "label": "Verify it against the BIG-IP CA bundle (recommended)"},
+                        {"value": "profile", "label": "Off: use the Server SSL profile below as it is"}
+                    ]
+                },
+                {
                     "name": "hssr_ssl_profile",
                     "field": "ssl_profile",
-                    "label": "Server SSL Profile for the helper VS",
+                    "label": "Server SSL Profile (used only when the certificate check above is off)",
                     "type": "ssl_profile_choice",
                     "display": "large",
                     "default": "/Common/serverssl",
@@ -336,7 +400,7 @@
                 {
                     "name": "block_batch_size",
                     "field": "batch_size",
-                    "label": "Flush after this many buffered blocked events (N; 0 = default)",
+                    "label": "Flush after this many buffered blocked events (N, whole box; 0 = default 1000)",
                     "type": "string",
                     "required": true,
                     "validator": "NonNegativeNumber",
@@ -346,7 +410,7 @@
                 {
                     "name": "block_flush_interval",
                     "field": "flush_interval",
-                    "label": "Flush at least this often, seconds (T; 0 = default)",
+                    "label": "Seconds between batches, at least (T; 0 = default)",
                     "type": "string",
                     "required": true,
                     "validator": "NonNegativeNumber",
@@ -356,7 +420,7 @@
                 {
                     "name": "block_max_buffer",
                     "field": "max_buffer",
-                    "label": "Maximum buffered blocked events before dropping (0 = default)",
+                    "label": "Maximum buffered blocked events before dropping (whole box; 0 = default 5000)",
                     "type": "string",
                     "required": true,
                     "validator": "NonNegativeNumber",
@@ -382,9 +446,22 @@
                     ]
                 },
                 {
+                    "name": "traffic_blank_query_values",
+                    "field": "blank_query_values",
+                    "label": "Blank query values",
+                    "type": "choice",
+                    "display": "small",
+                    "default": "0",
+                    "default_when_absent": true,
+                    "choices": [
+                        {"value": "1", "label": "Yes"},
+                        {"value": "0", "label": "No"}
+                    ]
+                },
+                {
                     "name": "traffic_batch_size",
                     "field": "batch_size",
-                    "label": "Flush after this many buffered events (N; 0 = default)",
+                    "label": "Flush after this many buffered events (N, whole box; 0 = default 1000)",
                     "type": "string",
                     "required": true,
                     "validator": "NonNegativeNumber",
@@ -394,7 +471,7 @@
                 {
                     "name": "traffic_flush_interval",
                     "field": "flush_interval",
-                    "label": "Flush at least this often, seconds (T; 0 = default)",
+                    "label": "Seconds between batches, at least (T; 0 = default)",
                     "type": "string",
                     "required": true,
                     "validator": "NonNegativeNumber",
@@ -404,12 +481,23 @@
                 {
                     "name": "traffic_max_buffer",
                     "field": "max_buffer",
-                    "label": "Max buffered events before dropping (fail-open cap; 0 = default)",
+                    "label": "Max buffered events before dropping (fail-open cap, whole box; 0 = default 5000)",
                     "type": "string",
                     "required": true,
                     "validator": "NonNegativeNumber",
                     "display": "small",
                     "default": "5000"
+                },
+                {
+                    "name": "traffic_max_rate",
+                    "field": "max_rate",
+                    "label": "Connections a second each TMM fingerprints, at most (0 = no limit)",
+                    "type": "string",
+                    "required": true,
+                    "validator": "NonNegativeNumber",
+                    "display": "small",
+                    "default": "30",
+                    "default_when_absent": true
                 },
                 {
                     "name": "traffic_sensor_id",

@@ -15,10 +15,15 @@
 #
 # Usage:
 #   ./generate_iapp.py \
-#       --shell    iapp-template.txt \
+#       --template iapp-template.txt \
 #       --settings iapp-settings.json \
 #       --rules    iRules \
-#       --output   MIDEYE_SHIELD.tmpl
+#       --output   MIDEYE_SHIELD.tmpl \
+#       [--bundled-rules HSSR] [--version 1.2.3] [--strict]
+#
+# --bundled-rules: directory of iRules embedded verbatim (HSSR).
+# --version:       version to stamp; without it the script prompts.
+# --strict:        exit non-zero on any RULE_INIT / settings mismatch.
 #
 # Designed to be invoked from a Makefile.
 # =============================================================================
@@ -48,23 +53,24 @@ STATIC_VAR_PREFIX = "static::MIDEYE_SHIELD_"
 #     own RULE_INIT with static::HSSR_* variables unrelated to Mideye).
 #   - They are created only inside the "install" branch of the implementation.
 #
+# The names the install branch creates. The setup code and the create calls
+# build from these; the template's help text still spells them out.
+HSSR_RULE_NAME = "MIDEYE_SHIELD_HSSR"
+HSSR_HELPER_RULE_NAME = "MIDEYE_SHIELD_HSSR_helper"
+HSSR_HELPER_VS_NAME = "MIDEYE_SHIELD_HSSR_helper_vs"
+
 # The mapping is filename (in the bundled-rules dir) -> the iApp object name
 # the iRule is created as. The object lives inside the iApp app-folder and is
 # owned by the iApp (mark-and-sweep), so re-deploys upgrade it cleanly.
 BUNDLED_RULE_NAMES = {
-    "HSSR.tcl":        "MIDEYE_SHIELD_HSSR",
-    "HSSR-helper.tcl": "MIDEYE_SHIELD_HSSR_helper",
+    "HSSR.tcl":        HSSR_RULE_NAME,
+    "HSSR-helper.tcl": HSSR_HELPER_RULE_NAME,
 }
 
-# Name of the helper virtual server created in the "install" branch.
-HSSR_HELPER_VS_NAME = "MIDEYE_SHIELD_HSSR_helper_vs"
-
-# Object name of the helper iRule attached to that virtual server. Must match
-# the value in BUNDLED_RULE_NAMES for HSSR-helper.tcl.
-HSSR_HELPER_RULE_NAME = "MIDEYE_SHIELD_HSSR_helper"
-
-# Object name of the HSSR proc-library iRule. Must match BUNDLED_RULE_NAMES.
-HSSR_RULE_NAME = "MIDEYE_SHIELD_HSSR"
+# The verifying Server SSL profile install mode creates for the helper VS,
+# and the iRule (from iRules/) that checks the certificate's names.
+HSSR_SSL_PROFILE_NAME = "MIDEYE_SHIELD_HSSR_serverssl"
+CERT_CHECK_RULE_NAME = "MIDEYE_SHIELD_CERT_CHECK"
 
 
 # Internal substitutions. These are placeholder tokens in the iRule source
@@ -92,6 +98,11 @@ HSSR_RULE_NAME = "MIDEYE_SHIELD_HSSR"
 #
 # Order matters: setup_code is emitted in registry order, so later entries
 # may reference TCL variables defined by earlier entries.
+# Token in an internal substitution's setup code that the build replaces with
+# the version being stamped. Upper-case so it can never match an iRule's
+# __lower_case__ placeholder, which deployment resolves instead.
+BUILD_VERSION_TOKEN = "__IAPP_BUILD_VERSION__"
+
 INTERNAL_SUBSTITUTIONS = [
     {
         "placeholder": "__partition__",
@@ -148,11 +159,15 @@ INTERNAL_SUBSTITUTIONS = [
             "# Optional iApp fields that are hidden do not exist as variables, so",
             "# every read is guarded with [info exists] (per F5 iApp guidance).",
             "if { [info exists ::hssr__mode] && $::hssr__mode eq \"install\" } {",
-            "    set _hssr_irule \"/${_partition}/MIDEYE_SHIELD_HSSR\"",
+            '    set _hssr_irule "/${_partition}/' + HSSR_RULE_NAME + '"',
             "} elseif { [info exists ::hssr__irule] } {",
             "    set _hssr_irule $::hssr__irule",
             "} else {",
             "    set _hssr_irule \"\"",
+            "}",
+            "# It lands unescaped in call statements, so it must be a plain path.",
+            "if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_irule] } {",
+            "    error \"MIDEYE_SHIELD: the HSSR iRule '$_hssr_irule' is not a full path such as /Common/HSSR\"",
             "}",
         ],
     },
@@ -188,15 +203,78 @@ INTERNAL_SUBSTITUTIONS = [
             "# the app-folder; in existing mode it is the admin-supplied path.",
             "# Hidden optional fields do not exist as variables, so guard reads.",
             "if { [info exists ::hssr__mode] && $::hssr__mode eq \"install\" } {",
-            "    set _hssr_helper_vs \"/${_partition}/MIDEYE_SHIELD_HSSR_helper_vs\"",
+            '    set _hssr_helper_vs "/${_partition}/' + HSSR_HELPER_VS_NAME + '"',
             "} elseif { [info exists ::hssr__helper_vs] } {",
             "    set _hssr_helper_vs $::hssr__helper_vs",
             "} else {",
             "    set _hssr_helper_vs \"\"",
             "}",
+            "if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_helper_vs] } {",
+            "    error \"MIDEYE_SHIELD: the HSSR helper Virtual Server '$_hssr_helper_vs' is not a full path such as /Common/HSSR-helper-vs\"",
+            "}",
+        ],
+    },
+    {
+        "placeholder": "__iapp_version__",
+        "tcl_var": "_iapp_version",
+        "setup_code": [
+            "# The template version this deployment runs. Stamped by the generator",
+            "# (the build replaces the token below), so it needs no tmsh lookup and",
+            "# cannot disagree with the version the form shows.",
+            f'set _iapp_version "{BUILD_VERSION_TOKEN}"',
+        ],
+    },
+    {
+        "placeholder": "__platform_version__",
+        "tcl_var": "_platform_version",
+        "setup_code": [
+            "# The TMOS version and build for the User-Agent, point release",
+            "# included: TMM's own report may leave that out. Guarded, because a",
+            "# label must never fail a deployment.",
+            'set _platform_version ""',
+            'set _platform_build ""',
+            "catch {",
+            "    set _platform_show [tmsh::show /sys version]",
+            "    regexp -line {^[[:space:]]*Version[[:space:]]+([0-9.]+)[[:space:]]*$} $_platform_show -> _platform_version",
+            "    regexp -line {^[[:space:]]*Build[[:space:]]+([0-9.]+)[[:space:]]*$} $_platform_show -> _platform_build",
+            "}",
+        ],
+    },
+    {
+        "placeholder": "__platform_build__",
+        "tcl_var": "_platform_build",
+        "setup_code": [
+            "# _platform_build is read with the version, above.",
+        ],
+    },
+    {
+        "placeholder": "__platform_modules__",
+        "tcl_var": "_platform_modules",
+        "setup_code": [
+            "# The provisioned modules for the User-Agent, sorted: each at a level",
+            "# other than none. tmsh leaves out the level of a module at its",
+            "# default, none. Read at each configuration, so a module provisioned",
+            "# later shows after the next reconfigure. Guarded like the version.",
+            "set _platform_modules [list]",
+            "catch {",
+            "    foreach _platform_obj [tmsh::get_config /sys provision] {",
+            "        set _platform_level none",
+            "        catch { set _platform_level [tmsh::get_field_value $_platform_obj level] }",
+            "        set _platform_name [tmsh::get_name $_platform_obj]",
+            '        if { $_platform_level ne "none" && [regexp {^[a-z]+$} $_platform_name] } {',
+            "            lappend _platform_modules $_platform_name",
+            "        }",
+            "    }",
+            "}",
+            "set _platform_modules [lsort -unique $_platform_modules]",
         ],
     },
 ]
+
+
+# Character codes (backslash, quote, $, [, ], {, }) that _escape_answer and
+# _unescape_answer escape; one list so the two procs stay inverse.
+ESCAPED_CHAR_CODES = "92 34 36 91 93 123 125"
 
 
 # Marker line written into the generated tmpl so the next run can read back
@@ -444,8 +522,7 @@ def read_file(path):
 
 
 def load_settings(path):
-    # Load the settings JSON, drop any underscore-prefixed comment keys at
-    # the top level so they do not pollute downstream processing
+    # Load the settings JSON.
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
@@ -530,10 +607,9 @@ def extract_rule_init_statics(common_rule_path):
     return statics
 
 
-def collect_setting_names(settings):
-    # Flatten the sections->fields structure into a list of setting names,
-    # preserving the (section_id, field) for placeholder construction.
-    # Returns list of dicts.
+def build_setting_entries(settings):
+    # Flatten the sections->fields structure into one dict per setting, with
+    # its section_id and field_id for placeholder construction.
     result = []
 
     for section in settings["sections"]:
@@ -551,6 +627,7 @@ def collect_setting_names(settings):
                 "default": field.get("default", ""),
                 "choices": field.get("choices", []),
                 "runtime": field.get("runtime", True),
+                "default_when_absent": field.get("default_when_absent", False),
                 "optional": field.get("optional", None),
                 "validator": field.get("validator", None),
             }
@@ -657,7 +734,45 @@ def cross_check(statics, setting_entries, strict):
         )
 
 
-def build_presentation(setting_entries, settings, meta):
+# The implementation runs in the app's folder: list from / and recursively, then return.
+# A config read that fails leaves $found empty, so the screen and the deploy go on.
+# Lists, in $found, the Virtual Servers whose rules hold a rule ending in each of $names.
+# It runs in the APL block of the question. A refused return to the folder must not stop the screen.
+def vs_with_rules_tcl():
+    return [line.replace("RESTORE", "catch { tmsh::cd $vwr_pwd }") for line in _VS_WITH_RULES_TCL]
+
+
+_VS_WITH_RULES_TCL = [
+    "set found [list]",
+    "set objs [list]",
+    "catch {",
+    "    set vwr_pwd [tmsh::pwd]",
+    "    tmsh::cd /",
+    "    set vwr_moved 1",
+    "    set objs [tmsh::get_config /ltm virtual recursive]",
+    "}",
+    "if { [info exists vwr_moved] } { RESTORE }",
+    "foreach obj $objs {",
+    "    set attached [list]",
+    "    catch { set attached [tmsh::get_field_value $obj rules] }",
+    "    set all 1",
+    "    foreach name $names {",
+    "        set hit 0",
+    "        foreach rule $attached {",
+    "            if { [string match */$name $rule] } { set hit 1 }",
+    "        }",
+    "        if { !$hit } { set all 0 }",
+    "    }",
+    "    if { $all } {",
+    "        set vs [tmsh::get_name $obj]",
+    '        if { [string index $vs 0] ne "/" } { set vs /$vs }',
+    "        lappend found $vs",
+    "    }",
+    "}",
+]
+
+
+def build_presentation(setting_entries, meta):
     # Build the APL block that goes inside presentation { ... }.
     # Supported element types:
     #   string  -> "string field [required] display "<size>" default "<value>""
@@ -666,6 +781,7 @@ def build_presentation(setting_entries, settings, meta):
     #                   "<label2>" => "<value2>"
     #               }"
     #   message -> "message field" (used here for read-only version/build date)
+    #   vs_multichoice -> "multichoice field" with tcl choices and no default (the Virtual Server list)
     # Reference for the choice syntax:
     #   https://clouddocs.f5.com/api/iapps/choice.html
     #
@@ -715,8 +831,12 @@ def build_presentation(setting_entries, settings, meta):
                 elem_lines = _render_choice(entry)
             elif etype == "ssl_profile_choice":
                 elem_lines = _render_ssl_profile_choice(entry)
+            elif etype == "vs_multichoice":
+                elem_lines = _render_vs_multichoice(entry)
             elif etype == "string":
                 elem_lines = [_render_string(entry)]
+            elif etype == "password":
+                elem_lines = [_render_password(entry)]
             else:
                 sys.stderr.write(
                     f"WARNING: Unknown type '{etype}' for setting "
@@ -767,6 +887,18 @@ def _render_string(entry):
     return "".join(parts)
 
 
+def _render_password(entry):
+    # A masked text field. APL keeps its value encrypted in the application
+    # service; the implementation still reads it in clear. No default.
+    parts = ["    password ", entry["field_id"]]
+
+    if entry["required"]:
+        parts.append(" required")
+
+    parts.append(f' display "{entry["display"]}"')
+    return "".join(parts)
+
+
 def _render_ssl_profile_choice(entry):
     # Render a "choice" element whose options are the existing Server SSL
     # profiles on the box, enumerated at presentation time with a self-
@@ -803,6 +935,18 @@ def _render_ssl_profile_choice(entry):
     lines.append("            append results \"\\n\"")
     lines.append("        }")
     lines.append("        return $results")
+    lines.append("    }")
+
+    return lines
+
+
+def _render_vs_multichoice(entry):
+    # A multichoice listing the Virtual Servers with MIDEYE_SHIELD_TRAFFIC attached.
+    # It has no default: the screen starts with nothing ticked.
+    lines = [f'    multichoice {entry["field_id"]} display "{entry["display"]}" tcl {{']
+    lines.append("        set names {MIDEYE_SHIELD_TRAFFIC}")
+    lines.extend("        " + line for line in vs_with_rules_tcl())
+    lines.append('        return [join $found "\\n"]')
     lines.append("    }")
 
     return lines
@@ -914,6 +1058,14 @@ def build_text_block(setting_entries, settings, meta):
     return "\n".join(lines)
 
 
+def answer_or_default(entry, default):
+    # Tcl for the answer, or the default when the service has none. The variable is named
+    # literally: mcpd warns at load on [info exists $name] and [set $name]. format %s
+    # returns the default text unchanged, an empty {} included.
+    var = f'::{entry["section_id"]}__{entry["field_id"]}'
+    return f"[if {{ [info exists {var}] }} {{ set {var} }} else {{ format %s {default} }}]"
+
+
 def build_subst_map_entries(setting_entries):
     # Build the list contents that go inside the [list ...] for _SUBST_MAP.
     # Entries fall into two categories:
@@ -936,7 +1088,13 @@ def build_subst_map_entries(setting_entries):
         placeholder = f'__{entry["section_id"]}__{entry["field_id"]}__'
         iapp_var = f'$::{entry["section_id"]}__{entry["field_id"]}'
 
-        parts.append(f'"{placeholder}" "[_escape_answer {iapp_var}]"')
+        if entry["type"] == "vs_multichoice":
+            # Never answered: nothing is ticked, as on a new install.
+            parts.append(f'"{placeholder}" "[_escape_answer {answer_or_default(entry, "{}")}]"')
+        elif entry["default_when_absent"]:
+            parts.append(f'"{placeholder}" "[_escape_answer {answer_or_default(entry, entry["default"] or "{}")}]"')
+        else:
+            parts.append(f'"{placeholder}" "[_escape_answer {iapp_var}]"')
 
     # Then internal substitutions. Not escaped: they come from tmsh config
     # rather than a text box, and some land in bare words like
@@ -952,13 +1110,16 @@ def build_subst_map_entries(setting_entries):
     return " \\\n    ".join(parts)
 
 
-def build_internal_setup_code():
+def build_internal_setup_code(version):
     # Build the block of TCL code that runs before the iRule substitution.
     # Emitted into the implementation block at the __IAPP_INTERNAL_SETUP__
-    # marker: the answer escaper, then each internal substitution's value.
+    # marker: the answer escaper, then each internal substitution's value,
+    # with the version being stamped in place of BUILD_VERSION_TOKEN.
     #
     # Codes 92 34 36 91 93 are \ " $ [ ] - everything that ends a double-quoted
-    # TCL string or is evaluated inside one. They are built with [format %c]
+    # TCL string or is evaluated inside one - and 123 125 are { }, because the
+    # string sits inside the braced RULE_INIT body, whose brace counting does
+    # not stop at quotes. They are built with [format %c]
     # rather than written as backslash escapes because a literal \[ inside a
     # [...] substitution breaks TCL's bracket matching, and a proc body is not
     # parsed until it is called: that failure lands mid-deployment, not here.
@@ -970,17 +1131,22 @@ def build_internal_setup_code():
         "proc _escape_answer { value } {",
         "    set bs [format %c 92]",
         "    set map [list]",
-        "    foreach code {92 34 36 91 93} {",
+        "    foreach code {" + ESCAPED_CHAR_CODES + "} {",
         "        lappend map [format %c $code] $bs[format %c $code]",
         "    }",
         "    return [string map $map $value]",
         "}",
         "",
+        "# Kept so an import over an older build is not refused: mcpd will not delete a proc it defined.",
+        "proc _answer_or_default { name default } { return $default }",
+        "proc _vs_with_rules { names } { return {} }",
+        "proc _answer_or_filter_attached { name } { return {} }",
+        "",
         "# The inverse, for reading an answer back out of a deployed iRule.",
         "proc _unescape_answer { value } {",
         "    set bs [format %c 92]",
         "    set map [list]",
-        "    foreach code {92 34 36 91 93} {",
+        "    foreach code {" + ESCAPED_CHAR_CODES + "} {",
         "        lappend map $bs[format %c $code] [format %c $code]",
         "    }",
         "    return [string map $map $value]",
@@ -989,7 +1155,7 @@ def build_internal_setup_code():
     ]
 
     for entry in INTERNAL_SUBSTITUTIONS:
-        lines.extend(entry["setup_code"])
+        lines.extend(line.replace(BUILD_VERSION_TOKEN, version) for line in entry["setup_code"])
         # Blank line between blocks for readability
         lines.append("")
 
@@ -1086,6 +1252,7 @@ def strip_comments(body):
     # MIDEYE_SHIELD_TRAFFIC the BSD notice its license requires). After it,
     # drop lines that are only a comment or only whitespace. Trailing ;#
     # comments stay: they can be load-bearing for tmsh's quote parser.
+    # Limit: a line starting with # inside a multi-line string is dropped too.
     lines = body.split("\n")
     i = 0
     while i < len(lines) and (lines[i].startswith("#") or lines[i].strip() == ""):
@@ -1256,37 +1423,37 @@ def build_irule_create_calls(var_map, bundled_var_map=None):
             lines.append(f"    tmsh::create ltm rule {rule_name} ${var_name}")
             lines.append("")
 
-        # Create the helper virtual server. We build the command SPEC (without
-        # the tmsh::create prefix) as a single string with the runtime form
-        # values interpolated, then pass it to tmsh::create as ONE argument.
+        # The helper's Server SSL profile. By default the iApp creates one that
+        # verifies the chain against the BIG-IP CA bundle, and attaches
+        # MIDEYE_SHIELD_CERT_CHECK, which checks the certificate names the
+        # host asked for. The stock serverssl profile checks neither, and the
+        # token request carries the client secret.
+        lines.append("    if { [info exists ::hssr__tls_verify] && $::hssr__tls_verify eq \"profile\" } {")
+        lines.append("        set _hssr_ssl_profile $::hssr__ssl_profile")
+        lines.append("        set _hssr_rules \"" + HSSR_HELPER_RULE_NAME + "\"")
+        lines.append("    } else {")
+        lines.append("        tmsh::create ltm profile server-ssl " + HSSR_SSL_PROFILE_NAME + " defaults-from /Common/serverssl peer-cert-mode require ca-file /Common/ca-bundle.crt untrusted-cert-response-control drop expire-cert-response-control drop")
+        lines.append("        set _hssr_ssl_profile " + HSSR_SSL_PROFILE_NAME)
+        lines.append("        set _hssr_rules \"" + HSSR_HELPER_RULE_NAME + " " + CERT_CHECK_RULE_NAME + "\"")
+        lines.append("    }")
+        lines.append("")
+
+        # The VS spec is ONE argument to tmsh::create, not eval'd: eval would
+        # strip a level of braces and tmsh would report a missing brace.
         #
-        # Why not eval: eval re-parses the whole string as a command line and
-        # strips one level of the brace blocks before tmsh sees them, which
-        # produces "profiles: required brace is missing". Passing the spec as
-        # a single argument to tmsh::create instead lets tmsh parse the braces
-        # itself with its CLI-style parser (the same approach that fixed the
-        # data-group create). The structural braces are written as \{ and \}
-        # so they remain literal characters in the interpolated string.
+        # vlans-enabled with no VLANs listed: sideband connections only.
+        # vlans-disabled with none listed would mean every VLAN, and the
+        # helper forwards wherever its X-HSSR-Helper header says.
         #
-        # Resulting argument (with values filled in), e.g.:
-        #   ltm virtual MIDEYE_SHIELD_HSSR_helper_vs
-        #     destination 192.0.2.2:9999 mask 255.255.255.255 ip-protocol tcp
-        #     profiles add { tcp { } http { } /Common/serverssl { context serverside } }
-        #     rules { MIDEYE_SHIELD_HSSR_helper }
-        #     source-address-translation { type automap }
-        #     translate-address enabled translate-port enabled vlans-disabled
-        lines.append("    # Build the VS command spec (no tmsh::create prefix) as")
-        lines.append("    # a single string with the form values interpolated, then")
-        lines.append("    # pass it to tmsh::create as ONE argument so tmsh parses")
-        lines.append("    # the brace blocks itself (do NOT eval - that strips the")
-        lines.append("    # braces and tmsh reports a missing required brace).")
+        # replace-all-with, so a reconfigure that changes the SSL profile
+        # replaces it rather than adding a second one.
         lines.append("    set _hssr_vs_cmd \"ltm virtual " + HSSR_HELPER_VS_NAME + "\"")
         lines.append("    append _hssr_vs_cmd \" destination $::hssr__vs_ip:$::hssr__vs_port\"")
         lines.append("    append _hssr_vs_cmd \" mask 255.255.255.255 ip-protocol tcp\"")
-        lines.append("    append _hssr_vs_cmd \" profiles add \\{ tcp \\{ \\} http \\{ \\} $::hssr__ssl_profile \\{ context serverside \\} \\}\"")
-        lines.append("    append _hssr_vs_cmd \" rules \\{ " + HSSR_HELPER_RULE_NAME + " \\}\"")
+        lines.append("    append _hssr_vs_cmd \" profiles replace-all-with \\{ tcp \\{ \\} http \\{ \\} $_hssr_ssl_profile \\{ context serverside \\} \\}\"")
+        lines.append("    append _hssr_vs_cmd \" rules \\{ $_hssr_rules \\}\"")
         lines.append("    append _hssr_vs_cmd \" source-address-translation \\{ type automap \\}\"")
-        lines.append("    append _hssr_vs_cmd \" translate-address enabled translate-port enabled vlans-disabled\"")
+        lines.append("    append _hssr_vs_cmd \" translate-address enabled translate-port enabled vlans-enabled\"")
         lines.append("")
         lines.append("    tmsh::create $_hssr_vs_cmd")
         lines.append("}")
@@ -1297,10 +1464,10 @@ def build_irule_create_calls(var_map, bundled_var_map=None):
 
 def generate(shell, setting_entries, settings, rule_files, meta, bundled_files=None):
     # Build all the substitution blocks and inject them into the shell.
-    presentation = build_presentation(setting_entries, settings, meta)
+    presentation = build_presentation(setting_entries, meta)
     text_block   = build_text_block(setting_entries, settings, meta)
     subst_map    = build_subst_map_entries(setting_entries)
-    internal_setup = build_internal_setup_code()
+    internal_setup = build_internal_setup_code(meta["version"])
 
     bodies, var_map, bundled_var_map = build_irule_bodies(
         rule_files, bundled_files, meta["version"]
@@ -1457,7 +1624,7 @@ def main():
     # Load all inputs
     shell    = read_file(args.template)
     settings = load_settings(args.settings)
-    setting_entries = collect_setting_names(settings)
+    setting_entries = build_setting_entries(settings)
 
     # Sanity-check that internal placeholders do not collide with user
     # settings before doing any real work.
@@ -1515,7 +1682,8 @@ def main():
     )
 
     # Write the output file
-    with open(args.output, "w", encoding="utf-8") as f:
+    # newline="\n": text mode would write CRLF on Windows, and CI compares bytes.
+    with open(args.output, "w", encoding="utf-8", newline="\n") as f:
         f.write(output)
 
     sys.stderr.write(

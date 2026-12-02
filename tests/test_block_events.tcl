@@ -12,12 +12,14 @@ set ::SCORE     0
 proc LOG_WARNING {args} {}
 proc LOG_INFO    {args} {}
 proc LOG_DEBUG   {args} {}
-proc class {op value cmp dg} {
+proc class {op args} {
+    set dg [lindex $args end]
+    if { $op eq "size" } { return $::BLACKLIST }
     if { [string match "*BLACKLIST" $dg] } { return $::BLACKLIST }
     if { [string match "*WHITELIST" $dg] } { return $::WHITELIST }
     return 0
 }
-proc _FETCH_IP_SCORE {client_ip cache_time} { return $::SCORE }
+proc _FETCH_IP_SCORE {client_ip cache_time {now ""}} { return $::SCORE }
 
 # Capture what would be buffered. Batching and flushing have their own tests.
 set ::ENQUEUED [list]
@@ -42,6 +44,7 @@ set static::MIDEYE_SHIELD_block_max_buffer     1000
 proc reset {{dry 0}} {
     array unset ::TBL
     array unset ::TBL_EXP
+    reset_tmm
     set ::ENQUEUED  [list]
     set ::BLACKLIST 0
     set ::WHITELIST 0

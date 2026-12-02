@@ -10,13 +10,16 @@ rename dict ""
 # Run the iRule's own RULE_INIT so constants under test come from the source of
 # truth rather than a copy here that drifts. Other event bodies are kept so a
 # test can drive them against stubbed iRule commands.
-array set ::EVENT_BODY {}
-proc when {event body} {
-    if { $event eq "RULE_INIT" } { uplevel #0 $body }
-    set ::EVENT_BODY($event) $body
-}
+source [file join [file dirname [info script]] when_stub.tcl]
 
 namespace eval ::static {}
+# The connection check keeps state per TMM in static:: variables it writes at
+# runtime. A test models one TMM; reset_tmm starts it afresh, as a TMM that has
+# just started is. A rule reload is not: statics survive it, and RULE_INIT
+# clears only some of them.
+proc reset_tmm {} {
+    foreach v [info vars ::static::MIDEYE_SHIELD_tmm_*] { unset $v }
+}
 
 # In TMM a proc is reached as call /__partition__/RULE::PROC. Here they are
 # plain procs, so dispatch on the name after the last colon.
@@ -37,60 +40,7 @@ proc clock {sub args} {
 proc advance {secs} { incr ::NOW $secs }
 
 # --- session table ----------------------------------------------------------
-# table incr and table add are atomic on a real BIG-IP. Here they are simply
-# indivisible, which is the property the buffer relies on.
-array set ::TBL     {}
-array set ::TBL_EXP {}
-
-# F5 documents that table add does not overwrite an existing entry, but not
-# what it returns when it declines. The flush lock must not depend on the
-# answer, so lock tests run under both readings.
-set ::TABLE_ADD_RETURNS_EXISTING 1
-
-proc _tbl_expire {} {
-    foreach k [array names ::TBL_EXP] {
-        if { $::TBL_EXP($k) <= $::NOW } { unset -nocomplain ::TBL($k) ::TBL_EXP($k) }
-    }
-}
-proc _tbl_ttl {k timeout} {
-    unset -nocomplain ::TBL_EXP($k)
-    if { $timeout eq "" || $timeout eq "indefinite" } { return }
-    set ::TBL_EXP($k) [expr { $::NOW + $timeout }]
-}
-proc table {op args} {
-    set sub ""
-    if { [lindex $args 0] eq "-subtable" } {
-        set sub  [lindex $args 1]
-        set args [lrange $args 2 end]
-    }
-    _tbl_expire
-    set k   "$sub/[lindex $args 0]"
-    set val [lindex $args 1]
-    switch -- $op {
-        set {
-            set ::TBL($k) $val
-            _tbl_ttl $k [lindex $args 2]
-            return $val
-        }
-        add {
-            if { [info exists ::TBL($k)] } {
-                if { $::TABLE_ADD_RETURNS_EXISTING } { return $::TBL($k) }
-                return ""
-            }
-            set ::TBL($k) $val
-            _tbl_ttl $k [lindex $args 2]
-            return $val
-        }
-        incr {
-            if { $val eq "" } { set val 1 }
-            if { ![info exists ::TBL($k)] } { set ::TBL($k) 0 }
-            incr ::TBL($k) $val
-            return $::TBL($k)
-        }
-        lookup { if { [info exists ::TBL($k)] } { return $::TBL($k) } ; return "" }
-        delete { unset -nocomplain ::TBL($k) ::TBL_EXP($k) ; return "" }
-    }
-}
+source [file join [file dirname [info script]] table_model.tcl]
 
 # --- iRule commands ---------------------------------------------------------
 set ::VIRTUAL_NAME "/Common/vs_test"

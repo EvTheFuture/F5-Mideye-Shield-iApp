@@ -23,17 +23,17 @@ assert {[llength $h(exts_hex)] == 8}     "8 extensions, none GREASE in base"
 assert {[llength $h(curves_dec)] == 3}   "3 curves"
 assert {[llength $h(sigalgs_hex)] == 2}  "2 sigalgs"
 
-set ja3 [_COMPUTE_JA3 $hello_list]
+set ja3 [lindex [_FINGERPRINT_HELLO $hello_list] 0]
 assert {[string length $ja3] == 32 && [string is xdigit $ja3]} "JA3 is 32 hex chars"
 
-set ja4 [_COMPUTE_JA4 $hello_list]
+set ja4 [lindex [_FINGERPRINT_HELLO $hello_list] 1]
 assert {[string range $ja4 0 9] eq "t13d0408h2"} "ja4_a: tls1.3, sni, 4 ciphers, 8 exts, alpn h2"
 assert {[string length $ja4] == 36} "JA4 length a(10)+_+b(12)+_+c(12)"
 
 # determinism of the full pipeline
 set hello2 [corpus_base]
 set hl2 [_PARSE_CLIENTHELLO $hello2 [string length $hello2]]
-assert {[_COMPUTE_JA4 $hl2] eq $ja4} "JA4 deterministic"
+assert {[lindex [_FINGERPRINT_HELLO $hl2] 1] eq $ja4} "JA4 deterministic"
 
 # --- the reference hello ----------------------------------------------------
 # corpus_reference rebuilds the hello behind FoxIO's canonical JA4 example, so
@@ -45,12 +45,12 @@ set ref [corpus_reference]
 set ref_list [_PARSE_CLIENTHELLO $ref [string length $ref]]
 assert {$ref_list ne ""} "reference hello parses"
 
-assert {[_COMPUTE_JA4 $ref_list] eq "t13d1516h2_8daaf6152771_e5627efa2ab1"} \
+assert {[lindex [_FINGERPRINT_HELLO $ref_list] 1] eq "t13d1516h2_8daaf6152771_e5627efa2ab1"} \
     "JA4 matches FoxIO's published vector"
 
 # No published JA3 exists for that hello, so this is our own output, recorded.
 # It cannot show the JA3 method was read right, only that it has not moved.
-assert {[_COMPUTE_JA3 $ref_list] eq "cd08e31494f9531f560d64c695473da9"} \
+assert {[lindex [_FINGERPRINT_HELLO $ref_list] 0] eq "cd08e31494f9531f560d64c695473da9"} \
     "JA3 for the reference hello is unchanged"
 
 # JA3 keys on the legacy client_version, JA4 on supported_versions, so a TLS
@@ -58,9 +58,9 @@ assert {[_COMPUTE_JA3 $ref_list] eq "cd08e31494f9531f560d64c695473da9"} \
 # pinned is that the two differ, not the JA3 digest itself.
 set old [corpus_reference 0x0301]
 set old_list [_PARSE_CLIENTHELLO $old [string length $old]]
-assert {[_COMPUTE_JA3 $old_list] eq "4aac30c66668d803543f7ccadf41deb7"} \
+assert {[lindex [_FINGERPRINT_HELLO $old_list] 0] eq "4aac30c66668d803543f7ccadf41deb7"} \
     "JA3 follows the legacy client_version"
-assert {[_COMPUTE_JA4 $old_list] eq "t13d1516h2_8daaf6152771_e5627efa2ab1"} \
+assert {[lindex [_FINGERPRINT_HELLO $old_list] 1] eq "t13d1516h2_8daaf6152771_e5627efa2ab1"} \
     "JA4 ignores the legacy client_version"
 
 # --- vectors inside extensions ----------------------------------------------
@@ -75,8 +75,8 @@ array set g [parse_exts [list [ext_sni] \
     [mkext 0x000a "[be16 8][be16 0x0a0a][be16 0x001d][be16 0x1a1a][be16 0x0017]"] \
     [mkext 0x000d "[be16 6][be16 0x0a0a][be16 0x0403][be16 0x0804]"] \
     [mkext 0x002b "[be8 6][be16 0x0a0a][be16 0x0304][be16 0x0303]"]]]
-assert {$g(curves_dec) eq "29 23"}      "GREASE stripped from supported_groups"
-assert {$g(sigalgs_hex) eq "0403 0804"} "GREASE stripped from signature algorithms"
+assert {[join $g(curves_dec)] eq "29 23"}      "GREASE stripped from supported_groups"
+assert {[join $g(sigalgs_hex)] eq "0403 0804"} "GREASE stripped from signature algorithms"
 assert {$g(ver_2char) eq "13"}          "GREASE ignored when picking the highest version"
 
 # A vector whose length prefix runs past its own extension contradicts it.
@@ -112,6 +112,16 @@ set tail_list ""
 set threw [catch { set tail_list [_PARSE_CLIENTHELLO $tail [string length $tail]] }]
 assert {$threw == 0} "a length prefix running past the record does not throw"
 assert {$tail_list eq ""} "a length prefix running past the record rejects the hello"
+foreach { label last } [list \
+        "point formats"        [mkext 0x000b ""] \
+        "signature_algorithms" [mkext 0x000d [be8 5]] \
+        "supported_versions"   [mkext 0x002b ""]] {
+    set tail [build_hello [base_ciphers] [list [ext_sni] $last]]
+    set tail_list "x"
+    set threw [catch { set tail_list [_PARSE_CLIENTHELLO $tail [string length $tail]] }]
+    assert {$threw == 0 && $tail_list eq ""} \
+        "a $label length prefix running past the record rejects the hello"
+}
 
 # A GREASE extension TYPE is stripped just like a GREASE cipher. The published
 # reference hello happens to carry none, so nothing else pins this.
@@ -141,6 +151,16 @@ assert {[alpn_2char ""] eq "00"}         "absent ALPN is 00"
 set truncated [string range $ref 0 [expr { [string length $ref] - 40 }]]
 assert {[_PARSE_CLIENTHELLO $truncated [string length $truncated]] eq ""} \
     "truncated ClientHello is rejected"
+
+# A cipher-suite length that runs past the record, inside a handshake whose own
+# length is right. The list is read in one binary scan, which past the payload
+# sets nothing: the length has to be checked first. 255 entries, so the
+# iteration bound does not reject it first.
+set base [corpus_base]
+set cs_liar [string replace $base 44 45 [be16 0x01fe]]
+set cs_liar_list "x"
+set threw [catch { set cs_liar_list [_PARSE_CLIENTHELLO $cs_liar [string length $cs_liar]] }]
+assert {$threw == 0 && $cs_liar_list eq ""} "a cipher list running past the record rejects the hello"
 
 # A record carrying only the first part of its handshake: the length at offsets
 # 6-8 promises more than the record delivers, while everything inside it still
@@ -179,18 +199,8 @@ assert {[_PARSE_CLIENTHELLO $dup [string length $dup]] eq ""} \
 # Every other malformed shape is rejected because a confident wrong fingerprint
 # is worse than none. Scale used to be the exception: the list was truncated at
 # the bound and hashed anyway, which no other JA4 implementation would agree
-# with. These pin that it is rejected instead.
-proc many_ciphers {n} {
-    set c ""
-    for { set i 0 } { $i < $n } { incr i } { append c [be16 [expr { 0x1300 + ($i % 200) }]] }
-    return $c
-}
-proc many_u16_ext {type n} {
-    set body ""
-    for { set i 0 } { $i < $n } { incr i } { append body [be16 [expr { 0x0100 + ($i % 200) }]] }
-    return [mkext $type "[be16 [string length $body]]$body"]
-}
-
+# with. These pin that it is rejected instead. many_ciphers and many_u16_ext
+# are in fp_harness.tcl.
 set big [build_hello [many_ciphers 300] [list [ext_sni] [ext_sv]]]
 assert {[_PARSE_CLIENTHELLO $big [string length $big]] eq ""} \
     "more ciphers than the iteration bound rejects the hello"
@@ -219,9 +229,108 @@ set bigsigs [build_hello [base_ciphers] [list [ext_sni] [many_u16_ext 0x000d 300
 assert {[_PARSE_CLIENTHELLO $bigsigs [string length $bigsigs]] eq ""} \
     "an over-long signature_algorithms vector rejects the hello"
 
-# The sentinel must not be mistaken for a usable vector.
-set ext300 [many_u16_ext 0x000a 300]
-assert {[_U16_VECTOR $ext300 4 [string length $ext300] 2] eq "REJECT"} \
-    "the vector reader signals overflow rather than returning a short list"
+# A u8 prefix cannot reach the default bound (255 against 256), so these lower
+# it. A vector of one entry over it is rejected; one at it still parses.
+proc many_u8_vec_ext {type n} {
+    set body ""
+    for { set i 0 } { $i < $n } { incr i } { append body [be8 $i] }
+    return [mkext $type "[be8 [string length $body]]$body"]
+}
+proc many_versions_ext {n} {
+    set body ""
+    for { set i 0 } { $i < $n } { incr i } { append body [be16 [expr { 0x0300 + $i }]] }
+    return [mkext 0x002b "[be8 [string length $body]]$body"]
+}
+set saved_max $static::MIDEYE_SHIELD_traffic_max_iter
+set static::MIDEYE_SHIELD_traffic_max_iter 8
+assert {[parse_exts [list [ext_sni] [many_u8_vec_ext 0x000b 8] [ext_sv]]] ne ""} \
+    "a point-formats vector at the iteration bound parses"
+assert {[parse_exts [list [ext_sni] [many_u8_vec_ext 0x000b 9] [ext_sv]]] eq ""} \
+    "an over-long point-formats vector rejects the hello"
+assert {[parse_exts [list [ext_sni] [many_versions_ext 8]]] ne ""} \
+    "a supported_versions vector at the iteration bound parses"
+assert {[parse_exts [list [ext_sni] [many_versions_ext 9]]] eq ""} \
+    "an over-long supported_versions vector rejects the hello"
+set static::MIDEYE_SHIELD_traffic_max_iter $saved_max
+
+# A prefix that lies about its vector, past the extension that holds it.
+assert {[parse_exts [list [ext_sni] [mkext 0x002b "[be8 100][be16 0x0304]"]]] eq ""} \
+    "a supported_versions vector running past its extension rejects the hello"
+
+# --- every GREASE value, in every list that can carry one ---------------------
+# RFC 8701 reserves 16 values, and a client may send any of them in any of
+# these lists. Each list below holds one GREASE value beside one real entry, so
+# a value that is not dropped shows up next to it.
+proc fields {hello} {
+    return [_PARSE_CLIENTHELLO $hello [string length $hello]]
+}
+set leaks(ciphers) ""
+set leaks(exts) ""
+set leaks(groups) ""
+set leaks(versions) ""
+set leaks(sigalgs) ""
+foreach n {0 1 2 3 4 5 6 7 8 9 a b c d e f} {
+    set v "${n}a${n}a"
+    set gb [binary format H4 $v]
+    array unset f
+    array set f [fields [build_hello "$gb[be16 0x1301]" [list [ext_sni] [ext_sv]]]]
+    if { [join $f(ciphers_hex)] ne "1301" } { lappend leaks(ciphers) $v }
+    array unset f
+    array set f [fields [build_hello [base_ciphers] [list [mkext 0x$v ""] [ext_sni] [ext_sv]]]]
+    if { [join $f(exts_hex)] ne "0000 002b" } { lappend leaks(exts) $v }
+    array unset f
+    array set f [fields [build_hello [base_ciphers] [list [ext_sni] [mkext 0x000a "[be16 4]$gb[be16 0x001d]"] [ext_sv]]]]
+    if { [join $f(curves_dec)] ne "29" } { lappend leaks(groups) $v }
+    # Every GREASE value sorts above 0304, so one left in would be taken as the
+    # highest version offered.
+    array unset f
+    array set f [fields [build_hello [base_ciphers] [list [ext_sni] [mkext 0x002b "[be8 4]$gb[be16 0x0304]"]]]]
+    if { $f(ver_2char) ne "13" } { lappend leaks(versions) $v }
+    array unset f
+    array set f [fields [build_hello [base_ciphers] [list [ext_sni] [mkext 0x000d "[be16 4]$gb[be16 0x0403]"] [ext_sv]]]]
+    if { [join $f(sigalgs_hex)] ne "0403" } { lappend leaks(sigalgs) $v }
+}
+foreach l {ciphers exts groups versions sigalgs} {
+    assert {$leaks($l) eq ""} "every GREASE value is dropped from the $l (left in: [expr { $leaks($l) eq "" ? "none" : $leaks($l) }])"
+}
+
+# Values that look like GREASE but are not: the two bytes differ, or the low
+# nibble is not a.
+array unset f
+array set f [fields [build_hello "[be16 0x0a1a][be16 0x1a0a][be16 0x0b0b]" [list [ext_sni] \
+    [mkext 0x000d "[be16 6][be16 0x0a1a][be16 0x1a0a][be16 0x0b0b]"] [ext_sv]]]]
+assert {[join $f(ciphers_hex)] eq "0a1a 1a0a 0b0b"} "ciphers that only look like GREASE stay"
+assert {[join $f(sigalgs_hex)] eq "0a1a 1a0a 0b0b"} "signature algorithms that only look like GREASE stay"
+
+# The duplicate check covers GREASE types too: one sent twice is still a
+# repeated extension.
+assert {[parse_exts [list [mkext 0x0a0a ""] [ext_sni] [mkext 0x0a0a [be8 0]] [ext_sv]]] eq ""} \
+    "a repeated GREASE extension type rejects the hello"
+
+# Point formats are single bytes: 0x80 and above are 128-255, not negative.
+array unset f
+array set f [parse_exts [list [ext_sni] [mkext 0x000b "[be8 3][be8 0][be8 0x80][be8 0xff]"] [ext_sv]]]
+assert {[join $f(pointfmts_dec)] eq "0 128 255"} "point formats of 0x80 and above read as 128-255"
+
+# TLS 1.2 allows a hello with no extension block at all.
+array unset f
+array set f [fields [build_hello_noext [base_ciphers]]]
+assert {[join $f(ciphers_hex)] eq "1301 1302 1303 c02f"} "a hello with no extension block parses"
+assert {$f(exts_hex) eq "" && $f(curves_dec) eq "" && $f(sigalgs_hex) eq ""} \
+    "and it has no extensions, groups or signature algorithms"
+assert {$f(ver_2char) eq "12"} "and its version is the legacy one"
+
+# --- recorded browser hellos ------------------------------------------------------
+# Each is pinned to the JA4 that tls.browserleaks.com reported for the same
+# browser when it was recorded: an external value, like FoxIO's vector above.
+set chrome [recorded_hello chrome]
+set chrome_list [_PARSE_CLIENTHELLO $chrome [string length $chrome]]
+assert {$chrome_list ne ""} "the recorded Chrome hello parses"
+assert {[lindex [_FINGERPRINT_HELLO $chrome_list] 1] eq "t13d1517h2_8daaf6152771_cb7bf5808d99"} \
+    "and its JA4 is the one browserleaks reported"
+array unset f
+array set f $chrome_list
+assert {[lsearch -exact [join $f(curves_dec)] 4588] >= 0} \
+    "and it offers the post-quantum group X25519MLKEM768 (4588)"
 
 finish

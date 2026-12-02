@@ -18,13 +18,21 @@ proc clock {sub args} {
     }
 }
 
-namespace eval IP  { proc client_addr {} { return "203.0.113.7%1" } }
+# 116: Windows' 128 after 12 hops.
+set ::CONN_TTL  116
+set ::TTL_READS 0
+namespace eval IP  {
+    proc client_addr {} { return "203.0.113.7%1" }
+    proc ttl {} { incr ::TTL_READS; return $::CONN_TTL }
+}
 namespace eval SSL { proc cipher {args} { return "ECDHE-RSA-AES128-GCM-SHA256" } }
 namespace eval HTTP {
     proc method  {} { return $::REQ(method) }
     proc version {} { return "1.1" }
     proc host    {} { return $::REQ(host) }
     proc path    {} { return $::REQ(path) }
+    proc uri     {} { return $::REQ(uri) }
+    proc status  {} { return 200 }
     proc header {args} {
         switch -- [lindex $args 0] {
             names   { return $::REQ(hdr_order) }
@@ -40,15 +48,21 @@ namespace eval HTTP {
     }
 }
 
+# Header names a test adds after the browser set; their values come from ::REQ(hdr_<name>).
+set ::EXTRA_HDRS [list]
+
 # A browser-shaped request: the header set is what makes the full event large.
-proc fire_request {method host path} {
-    array set ::REQ [list method $method host $host path $path]
-    set ::REQ(hdr_order) [list Host User-Agent Accept Accept-Language \
+proc fire_request {method host path {uri ""}} {
+    if { $uri eq "" } { set uri $path }
+    array set ::REQ [list method $method host $host path $path uri $uri]
+    set ::REQ(hdr_order) [concat [list Host User-Agent Accept Accept-Language \
         Accept-Encoding Connection Upgrade-Insecure-Requests Sec-Fetch-Dest \
         Sec-Fetch-Mode Sec-Fetch-Site Sec-Fetch-User Cache-Control \
-        Cookie Authorization]
+        Cookie Authorization] $::EXTRA_HDRS]
     set ::REQ(hdr_host) $host
     uplevel #0 $::EVENT_BODY(HTTP_REQUEST)
+    uplevel #0 $::EVENT_BODY(HTTP_RESPONSE)
+    uplevel #0 $::EVENT_BODY(HTTP_RESPONSE)
 }
 
 # --- connection state, as CLIENT_DATA would have left it --------------------
@@ -65,7 +79,9 @@ set ::REQ(hdr_user-agent) "Mozilla/5.0 (Windows NT 10.0; Win64; x64)\
 set ::REQ(hdr_accept-language) "sv-SE,sv;q=0.9"
 set ::REQ(hdr_cookie) "session=SECRETTOKEN"
 
-# --- first request: the full fingerprint ------------------------------------
+# --- the old shape: what an API that rejects the new one is sent -----------------
+table set MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE 1
+old_shape_reread
 fire_request GET example.com /login
 assert {[llength $::ENQUEUED] == 1} "first request enqueues one event"
 set first [lindex $::ENQUEUED 0]
@@ -115,6 +131,189 @@ assert {[string match {*"source":*} $second]}       "second stays attributed to 
 
 assert {[string length $second] * 3 < [string length $first]} \
     "slim event is under a third the size of the full one"
+# The events the rule built before httpContext held the host and the target.
+set old_first {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1","version":"TLSv1.3","ja3":"cd08e31494f9531f560d64c695473da9","alpn":"h2","cipherSuite":"ECDHE-RSA-AES128-GCM-SHA256"},"httpContext":{"method":"GET","userAgent":{"rawValue":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},"headers":[{"name":"Host","value":"example.com"},{"name":"User-Agent","value":""},{"name":"Accept","value":""},{"name":"Accept-Language","value":"sv-SE,sv;q=0.9"},{"name":"Accept-Encoding","value":""},{"name":"Connection","value":""},{"name":"Upgrade-Insecure-Requests","value":""},{"name":"Sec-Fetch-Dest","value":""},{"name":"Sec-Fetch-Mode","value":""},{"name":"Sec-Fetch-Site","value":""},{"name":"Sec-Fetch-User","value":""},{"name":"Cache-Control","value":""},{"name":"Cookie","value":""}],"httpVersion":"HTTP/1.1"},"destination":{"application":{"id":"example.com"},"resource":{"id":"/login"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+set old_second {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1"},"httpContext":{"method":"POST"},"destination":{"application":{"id":"example.com"},"resource":{"id":"/admin"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+assert {$first eq $old_first}   "the old shape: the full event is exactly what it was"
+assert {$second eq $old_second} "the old shape: the slim event is exactly what it was"
+assert {![string match {*"host":*} $first$second]} "the old shape sends no httpContext host"
+assert {![string match {*"uri":*} $first$second]}  "the old shape sends no httpContext uri"
+assert {[string match {*"userAgent":\{"rawValue":*} $first]} "the old shape sends userAgent as an object"
+assert {![string match {*"tcpContext"*} $first$second] && $::TTL_READS == 0} \
+    "the old shape sends no tcpContext and reads no TTL"
+
+# --- the new shape: the exchange travels in httpContext --------------------------
+table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE
+old_shape_reread
+array unset ::TBL
+unset ms_traffic_reported
+set ::ENQUEUED [list]
+fire_request GET example.com /login /login?next=x
+assert {[llength $::ENQUEUED] == 1} "new shape: first request enqueues one event"
+set first [lindex $::ENQUEUED 0]
+assert {[string match {*"httpContext":\{"host":"example.com","uri":"/login?next=x","method":"GET","userAgent":"Mozilla/5.0*} $first]} \
+    "new shape: host, uri and the user agent as a string sit in httpContext"
+assert {[string match {*\{"name":"Host","value":"example.com"\}*} $first]} "new shape: Host value is sent"
+assert {[string match {*\{"name":"User-Agent"\}*} $first]} "new shape: a header without a value has none"
+assert {[string match {*\{"name":"Cookie"\}*} $first]}     "new shape: Cookie is reported by name only"
+assert {![string match {*"value":""*} $first]}              "new shape: no empty header value"
+assert {![string match {*"destination"*} $first]}           "new shape: no destination"
+assert {![string match {*SECRETTOKEN*} $first]}             "new shape: cookie value never appears"
+assert {[string match {*"tlsContext":\{*\},"tcpContext":\{"ttl":116\}*} $first]} \
+    "new shape: the full event carries the TTL, after tlsContext"
+
+set ::ENQUEUED [list]
+fire_request POST example.com /admin /admin?id=7
+set second [lindex $::ENQUEUED 0]
+assert {[string match {*"host":"example.com"*} $second]}   "new shape: the slim event carries host"
+assert {[string match {*"uri":"/admin?id=7"*} $second]}    "new shape: the slim event carries uri"
+assert {[string match {*"method":"POST"*} $second]}        "new shape: the slim event carries the method"
+assert {![string match {*"userAgent":*} $second]}          "new shape: the slim event omits userAgent"
+assert {![string match {*"destination"*} $second]}         "new shape: the slim event has no destination"
+assert {![string match {*"tcpContext"*} $second] && $::TTL_READS == 1} \
+    "new shape: the slim event neither reads nor sends the TTL"
+
+# --- client hint and Web Bot Auth header values --------------------------------
+# Each is sent up to its cap (256 characters for the hints, 512 for the signature
+# headers), in both shapes. A header outside the list still goes by name only.
+set ::EXTRA_HDRS [list X-Other Sec-CH-UA Sec-CH-UA-Mobile Sec-CH-UA-Platform \
+    Signature-Agent Signature-Input Signature]
+set ::REQ(hdr_sec-ch-ua)          [string repeat a 300]
+set ::REQ(hdr_sec-ch-ua-mobile)   [string repeat m 300]
+set ::REQ(hdr_sec-ch-ua-platform) [string repeat p 300]
+set ::REQ(hdr_signature-agent)    [string repeat g 600]
+set ::REQ(hdr_signature-input)    {sig1=("@authority" "signature-agent");created=1;tag="web-bot-auth"}
+set ::REQ(hdr_signature)          [string repeat s 600]
+set ::REQ(hdr_x-other)            "must-not-travel"
+foreach shape {new old} {
+    if { $shape eq "old" } { table set MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE 1 } else { table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE }
+    old_shape_reread
+    array unset ::TBL
+    catch { unset ms_traffic_reported }
+    set ::ENQUEUED [list]
+    fire_request GET example.com /login
+    set ev [lindex $::ENQUEUED 0]
+    foreach {n c cap} {Sec-CH-UA a 256 Sec-CH-UA-Mobile m 256 Sec-CH-UA-Platform p 256
+                       Signature-Agent g 512 Signature s 512} {
+        set re "\"name\":\"$n\",\"value\":\"($c+)\"\\\}"
+        assert {[regexp $re $ev -> v] && [string length $v] == $cap} \
+            "$shape shape: $n is sent, cut at $cap characters"
+    }
+    assert {[string first {"name":"Signature-Input","value":"sig1=(\"@authority\" \"signature-agent\");created=1;tag=\"web-bot-auth\""} $ev] >= 0} \
+        "$shape shape: Signature-Input is sent, its quotes escaped"
+    assert {![string match {*must-not-travel*} $ev]} "$shape shape: another header's value is not sent"
+    assert {[string match {*"name":"X-Other"*} $ev]}  "$shape shape: another header still goes by name"
+}
+table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE
+old_shape_reread
+set ::EXTRA_HDRS [list]
+foreach k {sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform signature-agent signature-input signature x-other} { unset ::REQ(hdr_$k) }
+array unset ::TBL
+catch { unset ms_traffic_reported }
+
+# --- Blank query values: only the new shape's uri changes ---------------------------
+foreach {setting blanked} {1 1 0 0 unset 0 __traffic__blank_query_values__ 0} {
+    if { $setting eq "unset" } {
+        unset -nocomplain static::MIDEYE_SHIELD_traffic_blank_query_values
+    } else {
+        set static::MIDEYE_SHIELD_traffic_blank_query_values $setting
+    }
+    array unset ::TBL
+    catch { unset ms_traffic_reported }
+    set ::ENQUEUED [list]
+    fire_request GET example.com /reset /reset?id=9f2c&next=%2Fhome&flag
+    set ev [lindex $::ENQUEUED 0]
+    if { $blanked } {
+        assert {[string match {*"uri":"/reset\?id=&next=&"*} $ev]} "option $setting: query values are blanked"
+        assert {![string match {*9f2c*} $ev]} "option $setting: no query value leaves"
+    } else {
+        assert {[string match {*"uri":"/reset\?id=9f2c&next=%2Fhome&flag"*} $ev]} "option $setting: the uri is sent as received"
+    }
+}
+
+# Bare query parts and path parameter values do not leave either.
+set static::MIDEYE_SHIELD_traffic_blank_query_values 1
+array unset ::TBL
+catch { unset ms_traffic_reported }
+set ::ENQUEUED [list]
+fire_request GET example.com /app "/app;jsessionid=8F2A1C9E?7f3a9c&id=42&dG9rZW4="
+set ev [lindex $::ENQUEUED 0]
+assert {[string match {*"uri":"/app;jsessionid=?&id=&"*} $ev]} "bare parts and path parameters are blanked in the event uri"
+assert {![string match {*8F2A1C9E*} $ev] && ![string match {*7f3a9c*} $ev] && ![string match {*dG9rZW4*} $ev]} "no bare part or path parameter value leaves"
+set static::MIDEYE_SHIELD_traffic_blank_query_values 0
+
+# A throw in the blanking drops the uri and never sends the raw query.
+set static::MIDEYE_SHIELD_traffic_blank_query_values 1
+rename _BLANK_QUERY_VALUES _blank_real
+proc _BLANK_QUERY_VALUES {uri} { error "stub failure" }
+array unset ::TBL
+catch { unset ms_traffic_reported }
+set ::ENQUEUED [list]
+fire_request GET example.com /reset /reset?id=9f2c
+assert {[llength $::ENQUEUED] == 1} "a failing blanking still sends the event"
+assert {![string match {*"uri":*} [lindex $::ENQUEUED 0]]} "a failing blanking sends no uri"
+assert {[string match {*"method":"GET"*} [lindex $::ENQUEUED 0]]} "a failing blanking costs only the uri"
+assert {![string match {*9f2c*} [lindex $::ENQUEUED 0]]} "a failing blanking never sends the raw query"
+rename _BLANK_QUERY_VALUES ""
+rename _blank_real _BLANK_QUERY_VALUES
+set static::MIDEYE_SHIELD_traffic_blank_query_values 0
+
+# The blanking reads at most 2,048 characters of the target, so a client cannot make it costly.
+set static::MIDEYE_SHIELD_traffic_blank_query_values 1
+array unset ::TBL
+catch { unset ms_traffic_reported }
+set ::ENQUEUED [list]
+fire_request GET example.com /p "/p?a=[string repeat v 3000]&b=2"
+assert {[string match {*"uri":"/p?a="*} [lindex $::ENQUEUED 0]]} "a target past 2,048 characters is cut before the blanking"
+assert {![string match {*"uri":"/p?a=&b=*} [lindex $::ENQUEUED 0]]} "a parameter beyond the first 2,048 characters is dropped"
+
+array unset ::TBL
+catch { unset ms_traffic_reported }
+set ::ENQUEUED [list]
+fire_request GET example.com /p "/p?[string repeat a=1& 8000]"
+regexp {"uri":"([^"]*)"} [lindex $::ENQUEUED 0] -> big_uri
+assert {[string length $big_uri] <= 1024} "a 32 KB target sends a uri of at most 1,024 characters"
+assert {![string match {*=1*} $big_uri]} "a 32 KB target sends no query value"
+set static::MIDEYE_SHIELD_traffic_blank_query_values 0
+
+# The old shape sends no query, so the option changes nothing there.
+set old_events [list]
+foreach setting {0 1} {
+    set static::MIDEYE_SHIELD_traffic_blank_query_values $setting
+    array unset ::TBL
+    table set MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE 1
+    old_shape_reread
+    catch { unset ms_traffic_reported }
+    set ::ENQUEUED [list]
+    fire_request GET example.com /reset /reset?id=9f2c
+    lappend old_events [lindex $::ENQUEUED 0]
+}
+assert {[lindex $old_events 0] eq [lindex $old_events 1]} "old shape: the option changes nothing"
+assert {![string match {*"uri":*} [lindex $old_events 0]]} "old shape: no uri either way"
+table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE
+old_shape_reread
+set static::MIDEYE_SHIELD_traffic_blank_query_values 0
+
+# host is cut at 256 characters and uri at 1,024, whatever the client sent
+array unset ::TBL
+unset ms_traffic_reported
+set ::ENQUEUED [list]
+fire_request GET [string repeat h 300] /x /[string repeat u 1500]?q=1
+regexp {"httpContext":\{"host":"(h+)","uri":"(/u+)"} [lindex $::ENQUEUED 0] -> long_host long_uri
+assert {[string length $long_host] == 256}  "new shape: a long host is cut at 256 characters"
+assert {[string length $long_uri] == 1024}  "new shape: a long uri is cut at 1,024 characters"
+
+# An empty userAgent string is rejected by the API: it is left out.
+array unset ::TBL
+unset ms_traffic_reported
+set ua_saved $::REQ(hdr_user-agent)
+set ::REQ(hdr_user-agent) ""
+set ::ENQUEUED [list]
+fire_request GET example.com /login
+set no_ua [lindex $::ENQUEUED 0]
+set ::REQ(hdr_user-agent) $ua_saved
+assert {[string match {*"headers":*} $no_ua]}      "new shape: a full event with an empty User-Agent is still sent"
+assert {![string match {*"userAgent"*} $no_ua]}    "new shape: an empty User-Agent is left out, not sent as a string"
 
 # --- sensor id resolution ---------------------------------------------------
 # An explicit sensor id wins, then the hostname baked at deploy time, then the
@@ -144,11 +343,13 @@ assert {[string match {*"source":\{"id":"bigip-runtime.example.net"*} [lindex $:
     "an empty baked hostname still attributes via the runtime hostname"
 
 # --- a plaintext virtual server ---------------------------------------------
-# SSL::cipher throws where there is no SSL context. Its own catch is there so
-# that costs the cipher suite and nothing else - without it the whole event,
-# including the fingerprint captured before the handshake was released, is lost.
+# SSL::cipher throws where there is no SSL context. The catch in COMMON's
+# _CIPHER_SUITE_MEMBER makes that cost the cipher suite and nothing else.
 namespace eval SSL { proc cipher {args} { error "no SSL context" } }
 unset ms_traffic_reported
+# A client not seen before, so its first request carries the full fingerprint.
+array unset ::TBL
+catch { unset static::MIDEYE_SHIELD_tmm_seen }
 set ::ENQUEUED [list]
 fire_request GET example.com /login
 set plain [lindex $::ENQUEUED 0]
@@ -157,18 +358,33 @@ assert {![string match {*"cipherSuite":*} $plain]}   "no cipher suite when there
 assert {[string match {*"ja4":*} $plain]}            "the fingerprint survives SSL::cipher throwing"
 assert {[string match {*"headers":*} $plain]}        "the rest of the full event survives too"
 
+# A COMMON older than TRAFFIC has no _CIPHER_SUITE_MEMBER, and a proc may throw:
+# the call has its own catch, so that costs the cipher suite and nothing else.
+rename ::_CIPHER_SUITE_MEMBER ::_CIPHER_SUITE_MEMBER_real
+proc ::_CIPHER_SUITE_MEMBER {} { error "proc failed" }
+unset ms_traffic_reported
+array unset ::TBL
+catch { unset static::MIDEYE_SHIELD_tmm_seen }
+set ::ENQUEUED [list]
+fire_request GET example.com /login
+rename ::_CIPHER_SUITE_MEMBER ""
+rename ::_CIPHER_SUITE_MEMBER_real ::_CIPHER_SUITE_MEMBER
+set broken [lindex $::ENQUEUED 0]
+assert {[llength $::ENQUEUED] == 1}                  "a throwing _CIPHER_SUITE_MEMBER still reports"
+assert {![string match {*"cipherSuite":*} $broken]}  "no cipher suite when the proc throws"
+assert {[string match {*"ja4":*} $broken]}           "the fingerprint survives the proc throwing"
+assert {[string match {*"headers":*} $broken]}       "the full event survives the proc throwing"
+
 # --- CLIENT_ACCEPTED: the collect is the enable switch -------------------------
 # Anything but 1 must not collect, an unsubstituted placeholder included.
 set ::COLLECTS 0
 namespace eval TCP { proc collect {args} { incr ::COLLECTS } }
-proc accepted {} { set ::COLLECTS 0 ; uplevel #0 $::EVENT_BODY(CLIENT_ACCEPTED) }
+proc accepted {} { set ::COLLECTS 0 ; new_connection ; uplevel #0 $::EVENT_BODY(CLIENT_ACCEPTED) }
 
 set static::MIDEYE_SHIELD_traffic_enabled 1
-set ms_traffic_ja3 "left over from the previous connection"
 accepted
 assert {$::COLLECTS == 1}              "enabled, CLIENT_ACCEPTED starts collecting"
 assert {$ms_traffic_ch_pending == 1}   "and marks the collect as this iRule's"
-assert {![info exists ms_traffic_ja3]} "and clears the previous connection's fingerprint"
 
 foreach off {0 "__traffic_enabled__" ""} {
     set static::MIDEYE_SHIELD_traffic_enabled $off

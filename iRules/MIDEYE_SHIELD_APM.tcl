@@ -1,75 +1,112 @@
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_APM
-# Version : 0.9.5
+# Version : 0.9.13
 # Author  : Magnus Sandin, Valitron AB
-# Date    : 2026-06-10
+# Date    : 2026-11-30
 #
 # Purpose
 # -------
-# This iRule integrates Mideye Shield with the BIG-IP Access Policy Manager.
-# It provides two integration points within an APM access profile:
+# Integrates Mideye Shield with an APM access policy, at two points:
 #
-#   1. Before authentication - validates the connecting IP via a Validate IP
-#      iRule event in the access policy, allowing the policy to gate access
-#      before credentials are even processed.
+#   1. Before authentication, the policy raises the iRule event
+#      MIDEYE_SHIELD-VALIDATE_IP. This sets session.custom.shield.allow to 1
+#      (allow) or 0 (deny), so the policy can branch before credentials are
+#      processed:
+#          expr {[mcget session.custom.shield.allow] != 0}
+#      An error in the check sets 1: Shield fails open. Use != 0, not == 1:
+#      with this iRule not attached the variable is unset, which is not 0, so
+#      the login proceeds.
 #
-#   2. After authentication - reports the authentication outcome back to the
-#      Shield API so that it can refine future scoring for this IP.
+#   2. After authentication, the policy sets session.custom.shield.reason
+#      (and .method), then raises MIDEYE_SHIELD-REPORT_AUTH_RESULT. The
+#      outcome is reported to the Shield API so it can refine future scoring.
 #
-# This iRule must be applied to any APM Virtual Server that should be
-# protected by Mideye Shield login validation.
-#
-#
-# Description
-# -----------
-# ACCESS_POLICY_AGENT_EVENT handles the event id "MIDEYE_SHIELD-VALIDATE_IP"
-# triggered from within the access profile using an iRule Event agent. The event
-# id is case-sensitive and the policy must match exactly this name to function.
-#
-# If VALIDATE_LOGIN returns 0 (deny), the session variable
-# "session.custom.shield.allow" is set to 0 and the policy can branch on
-# this value using a Variable Assign or Empty Ending agent. If 1 (allow),
-# the variable is set to 1.
-#
-# Use the following branch rule to match if the IP is allowed:
-# expr {[mcget session.custom.shield.allow] == 1}
+# Event ids are matched case-insensitively. MIDEYE_SHIELD_COMMON lists the
+# values the session variables take.
 #
 #
-# ACCESS_POLICY_COMPLETED fires after the policy has reached an ending and
-# the final allow/deny decision is known. The auth result is reported to
-# the Shield API as a fire-and-forget call via REPORT_AUTH_RESULT.
-#
-#
-# Access Policy Configuration
+# Access policy configuration
 # ---------------------------
-# In the access profile, add an iRule Event agent and set the ID to:
-# MIDEYE_SHIELD-VALIDATE_IP
-#
-# Use the following branch rule to match if the IP is allowed:
-# expr {[mcget session.custom.shield.allow] == 1}
+# Add two iRule Event agents: one with ID MIDEYE_SHIELD-VALIDATE_IP before the
+# logon page, with a branch on the expression above, and one with ID
+# MIDEYE_SHIELD-REPORT_AUTH_RESULT after the authentication outcome is known
+# and the variables are assigned.
 #
 #
 # Dependencies - iRules (call targets)
 # -------------------------------------
 #   /__partition__/MIDEYE_SHIELD_COMMON
-#       Must exist on the BIG-IP. Does not need to be attached to the
-#       Virtual Server - library iRules are called by path reference.
-#
+#       Must exist on the BIG-IP. It is a library reached by path and is not
+#       attached to this Virtual Server.
 # =============================================================================
 
 when ACCESS_POLICY_AGENT_EVENT {
-    # Only act on the validate_ip event triggered from the access profile.
-    set event [string toupper [ACCESS::policy agent_id]];
-    if {$event == "MIDEYE_SHIELD-VALIDATE_IP"} {
-        set allow [call /__partition__/MIDEYE_SHIELD_COMMON::VALIDATE_LOGIN [IP::client_addr]]
-        ACCESS::session data set session.custom.shield.allow $allow
+    set ms_apm_event [string toupper [ACCESS::policy agent_id]]
 
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "Allow status set to '$allow'"
-    } elseif {$event == "MIDEYE_SHIELD-REPORT_AUTH_RESULT"} {
-        set client_ip [ACCESS::session data get session.user.clientip]
-        set reported_by [ACCESS::session data get session.server.network.name]
+    if { $ms_apm_event eq "MIDEYE_SHIELD-VALIDATE_IP" } {
+        if { [catch {
+            set ms_apm_allow [call /__partition__/MIDEYE_SHIELD_COMMON::VALIDATE_LOGIN [IP::client_addr]]
+        } ms_apm_err] } {
+            set ms_apm_allow 1
+            catch { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_FAIL_OPEN "VALIDATE_LOGIN" $ms_apm_err }
+        }
 
-        # Report the final authentication outcome back to the Shield API.
-        call /__partition__/MIDEYE_SHIELD_COMMON::REPORT_AUTH_RESULT $client_ip $reported_by
+        # Only an explicit 0 denies.
+        if { $ms_apm_allow ne "0" } {
+            set ms_apm_allow 1
+        }
+        # An error here would reset the connection. Unset is not 0, so the login proceeds.
+        if { [catch { ACCESS::session data set session.custom.shield.allow $ms_apm_allow } ms_apm_err] } {
+            catch { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_FAIL_OPEN "session.custom.shield.allow" $ms_apm_err }
+        }
+        catch { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "Allow status set to '$ms_apm_allow'" }
+
+    } elseif { $ms_apm_event eq "MIDEYE_SHIELD-REPORT_AUTH_RESULT" } {
+        if { [catch {
+            set ms_apm_client_ip   [ACCESS::session data get session.user.clientip]
+            set ms_apm_reported_by [ACCESS::session data get session.server.network.name]
+            # The connection variables of MIDEYE_SHIELD_TRAFFIC, "" for each one
+            # that is not there: the template does not attach it for you.
+            set ms_apm_client_tls [list]
+            if { [info exists ms_traffic_ja4] } {
+                lappend ms_apm_client_tls $ms_traffic_ja4
+            } else {
+                lappend ms_apm_client_tls ""
+            }
+            if { [info exists ms_traffic_ja3] } {
+                lappend ms_apm_client_tls $ms_traffic_ja3
+            } else {
+                lappend ms_apm_client_tls ""
+            }
+            if { [info exists ms_traffic_tls_version] } {
+                lappend ms_apm_client_tls $ms_traffic_tls_version
+            } else {
+                lappend ms_apm_client_tls ""
+            }
+            if { [info exists ms_traffic_alpn] } {
+                lappend ms_apm_client_tls $ms_traffic_alpn
+            } else {
+                lappend ms_apm_client_tls ""
+            }
+            # A MIDEYE_SHIELD_COMMON from before the client context takes two arguments and sets no static.
+            if { [info exists static::MIDEYE_SHIELD_signin_context] } {
+                call /__partition__/MIDEYE_SHIELD_COMMON::REPORT_AUTH_RESULT $ms_apm_client_ip $ms_apm_reported_by $ms_apm_client_tls
+            } else {
+                call /__partition__/MIDEYE_SHIELD_COMMON::REPORT_AUTH_RESULT $ms_apm_client_ip $ms_apm_reported_by
+            }
+        } ms_apm_err] } {
+            catch { call /__partition__/MIDEYE_SHIELD_COMMON::_LOG_THROTTLED "apm_report_failed" warning "Sign-in result not reported -> '$ms_apm_err'" }
+        }
+    }
+    # A variable lives until the connection closes.
+    unset -nocomplain ms_apm_event ms_apm_allow ms_apm_err ms_apm_client_ip ms_apm_reported_by ms_apm_client_tls
+}
+
+when CLIENT_CLOSED {
+    catch {
+        call /__partition__/MIDEYE_SHIELD_COMMON::_FLUSH_IF_DUE "MIDEYE_SHIELD_BLOCKS" \
+            $static::MIDEYE_SHIELD_block_batch_size \
+            $static::MIDEYE_SHIELD_block_flush_interval \
+            $static::MIDEYE_SHIELD_block_max_buffer
     }
 }

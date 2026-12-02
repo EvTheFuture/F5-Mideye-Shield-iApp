@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="484" viewBox="0 0 1040 484">
+<title>The parts of the iApp, from the client through the BIG-IP to Mideye Shield</title>
+<style>
+text { font-family: Inter, system-ui, sans-serif; }
+.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.title { font-size: 15px; font-weight: 600; fill: #0f2442; }
+.sub { font-size: 12px; fill: #475569; }
+.tab { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; }
+.badge { font-size: 12px; font-weight: 700; fill: #ffffff; }
+.pill { font-size: 11.5px; font-weight: 500; }
+.note { font-size: 11px; fill: #64748b; }
+.head { font-size: 13px; font-weight: 600; fill: #0f2442; }
+.code { font-size: 12px; fill: #0f2442; }
+</style>
+<defs>
+<filter id="lift" x="-10%" y="-10%" width="120%" height="130%">
+<feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f2442" flood-opacity="0.08"/>
+</filter>
+<marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+<path d="M0.5 1 L9.5 5 L0.5 9 Z" fill="#0f2442"/>
+</marker>
+</defs>
+<rect x="0.5" y="0.5" width="1039" height="483" rx="18" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="24" y="40" width="160" height="168" rx="16" fill="#f8fafc" stroke="#cbd5e1"/>
+<rect x="40" y="29" width="71" height="22" rx="11" fill="#e2e8f0"/>
+<text x="75.5" y="43.8" class="tab" text-anchor="middle" fill="#334155">CLIENT</text>
+<rect x="208" y="40" width="600" height="372" rx="16" fill="#eef3f9" stroke="#c3d0e2"/>
+<rect x="224" y="29" width="71" height="22" rx="11" fill="#0f2442"/>
+<text x="259.5" y="43.8" class="tab" text-anchor="middle" fill="#ffffff">BIG-IP</text>
+<rect x="832" y="40" width="184" height="372" rx="16" fill="#e9f5fe" stroke="#a6d1f2"/>
+<rect x="848" y="29" width="128" height="22" rx="11" fill="#7cc0f5"/>
+<text x="912" y="43.8" class="tab" text-anchor="middle" fill="#0f2442">MIDEYE SHIELD</text>
+<rect x="38" y="70" width="132" height="118" rx="12" fill="#ffffff" stroke="#d3dce8" filter="url(#lift)"/>
+<rect x="52" y="84" width="32" height="32" rx="9" fill="#475569"/>
+<g transform="translate(52 84)" stroke="#ffffff" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<rect x="7.5" y="9" width="17" height="11.5" rx="1.5"/>
+<path d="M5 24 H27"/>
+</g>
+<circle cx="145" cy="100" r="11" fill="#0f2442"/>
+<text x="145" y="104.2" class="badge" text-anchor="middle">1</text>
+<text x="54" y="142" class="title">Client</text>
+<text x="54" y="162" class="sub">TCP, TLS, HTTP</text>
+<text x="54" y="179" class="sub">or a sign-in</text>
+<rect x="224" y="64" width="176" height="332" rx="12" fill="#ffffff" stroke="#d3dce8" filter="url(#lift)"/>
+<rect x="238" y="78" width="32" height="32" rx="9" fill="#0f2442"/>
+<g transform="translate(238 78)" stroke="#ffffff" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<rect x="8" y="8" width="16" height="7" rx="2"/>
+<rect x="8" y="17" width="16" height="7" rx="2"/>
+<path d="M11.5 11.5 H12.5 M11.5 20.5 H12.5"/>
+</g>
+<circle cx="375" cy="94" r="11" fill="#0f2442"/>
+<text x="375" y="98.2" class="badge" text-anchor="middle">2</text>
+<text x="240" y="136" class="title">Virtual Servers</text>
+<text x="240" y="156" class="sub">the ones you protect</text>
+<rect x="240.0" y="177" width="93.0" height="22" rx="11" fill="#0f2442" stroke="#0f2442"/>
+<text x="286.5" y="192" class="pill mono" text-anchor="middle" fill="#ffffff">CONNECTION</text>
+<text x="240" y="214" class="note">scores each connection</text>
+<rect x="240.0" y="225" width="44.7" height="22" rx="11" fill="#0f2442" stroke="#0f2442"/>
+<text x="262.35" y="240" class="pill mono" text-anchor="middle" fill="#ffffff">APM</text>
+<text x="240" y="262" class="note">gates a sign-in</text>
+<rect x="240.0" y="273" width="72.3" height="22" rx="11" fill="#0f2442" stroke="#0f2442"/>
+<text x="276.15" y="288" class="pill mono" text-anchor="middle" fill="#ffffff">TRAFFIC</text>
+<text x="240" y="310" class="note">events, virtual patching</text>
+<rect x="432" y="64" width="168" height="332" rx="12" fill="#ffffff" stroke="#d3dce8" filter="url(#lift)"/>
+<rect x="446" y="78" width="32" height="32" rx="9" fill="#0f2442"/>
+<g transform="translate(446 78)" stroke="#ffffff" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M13 8.5 C10.5 8.5 10.5 10 10.5 12 V13.5 C10.5 15 9.5 16 8 16 C9.5 16 10.5 17 10.5 18.5 V20 C10.5 22 10.5 23.5 13 23.5"/>
+<path d="M19 8.5 C21.5 8.5 21.5 10 21.5 12 V13.5 C21.5 15 22.5 16 24 16 C22.5 16 21.5 17 21.5 18.5 V20 C21.5 22 21.5 23.5 19 23.5"/>
+</g>
+<circle cx="575" cy="94" r="11" fill="#0f2442"/>
+<text x="575" y="98.2" class="badge" text-anchor="middle">3</text>
+<text x="448" y="136" class="title">Libraries</text>
+<text x="448" y="156" class="sub">called by the iRules</text>
+<rect x="448.0" y="177" width="65.4" height="22" rx="11" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+<text x="480.7" y="192" class="pill mono" text-anchor="middle" fill="#334155">COMMON</text>
+<text x="448" y="212" class="note">scoring and reporting</text>
+<rect x="448.0" y="215" width="65.4" height="22" rx="11" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+<text x="480.7" y="230" class="pill mono" text-anchor="middle" fill="#334155">VPATCH</text>
+<text x="448" y="250" class="note">rule set and breaker</text>
+<rect x="448.0" y="253" width="65.4" height="22" rx="11" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+<text x="480.7" y="268" class="pill mono" text-anchor="middle" fill="#334155">FILTER</text>
+<text x="448" y="288" class="note">the request check</text>
+<rect x="448" y="298" width="136" height="42" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="460" y="315" class="head">Each TMM</text>
+<text x="460" y="330" class="note">static:: variables</text>
+<rect x="448" y="344" width="136" height="42" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="460" y="361" class="head">All TMMs</text>
+<text x="460" y="376" class="note">session table</text>
+<rect x="632" y="64" width="160" height="332" rx="12" fill="#ffffff" stroke="#d3dce8" filter="url(#lift)"/>
+<rect x="646" y="78" width="32" height="32" rx="9" fill="#0f2442"/>
+<g transform="translate(646 78)" stroke="#ffffff" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M9 18.5 V23.5 H23 V18.5"/>
+<path d="M16 20 V8.5"/>
+<path d="M11.5 13 L16 8.5 L20.5 13"/>
+</g>
+<circle cx="767" cy="94" r="11" fill="#0f2442"/>
+<text x="767" y="98.2" class="badge" text-anchor="middle">4</text>
+<text x="648" y="136" class="title">Sideband</text>
+<text x="648" y="156" class="sub">the caller waits</text>
+<rect x="648.0" y="177" width="51.6" height="22" rx="11" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+<text x="673.8" y="192" class="pill mono" text-anchor="middle" fill="#334155">HSSR</text>
+<text x="648" y="214" class="note">HTTP from an iRule</text>
+<rect x="644" y="246" width="136" height="140" rx="10" fill="#eef3f9" stroke="#c3d0e2"/>
+<text x="656" y="268" class="head">Helper</text>
+<text x="656" y="284" class="note">a Virtual Server</text>
+<rect x="656.0" y="297" width="99.9" height="22" rx="11" fill="#ffffff" stroke="#0f2442"/>
+<text x="705.95" y="312" class="pill mono" text-anchor="middle" fill="#0f2442">HSSR_helper</text>
+<rect x="656.0" y="325" width="93.0" height="22" rx="11" fill="#ffffff" stroke="#0f2442"/>
+<text x="702.5" y="340" class="pill mono" text-anchor="middle" fill="#0f2442">CERT_CHECK</text>
+<rect x="656.0" y="353" width="88.4" height="22" rx="11" fill="#ffffff" stroke="#0f2442"/>
+<text x="700.2" y="368" class="pill" text-anchor="middle" fill="#0f2442">Server SSL</text>
+<rect x="848" y="64" width="152" height="248" rx="12" fill="#ffffff" stroke="#d3dce8" filter="url(#lift)"/>
+<rect x="862" y="78" width="32" height="32" rx="9" fill="#7cc0f5"/>
+<g transform="translate(862 78)" stroke="#0f2442" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M16 7.5 L23.5 10.5 V16 C23.5 20.5 20.3 23.4 16 25 C11.7 23.4 8.5 20.5 8.5 16 V10.5 Z"/>
+<path d="M12.8 16.2 L15.2 18.6 L19.4 13.8"/>
+</g>
+<circle cx="975" cy="94" r="11" fill="#0f2442"/>
+<text x="975" y="98.2" class="badge" text-anchor="middle">5</text>
+<text x="864" y="136" class="title">Shield API</text>
+<text x="864" y="156" class="sub">over HTTPS</text>
+<rect x="864.0" y="177" width="56.2" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="892.1" y="192" class="pill" text-anchor="middle" fill="#0f2442">score</text>
+<rect x="864.0" y="209" width="62.6" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="895.32" y="224" class="pill" text-anchor="middle" fill="#0f2442">events</text>
+<rect x="864.0" y="241" width="75.5" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="901.76" y="256" class="pill" text-anchor="middle" fill="#0f2442">rule set</text>
+<rect x="864.0" y="273" width="94.8" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="911.42" y="288" class="pill" text-anchor="middle" fill="#0f2442">hit reports</text>
+<rect x="848" y="328" width="152" height="68" rx="12" fill="#ffffff" stroke="#d3dce8" filter="url(#lift)"/>
+<rect x="862" y="346" width="32" height="32" rx="9" fill="#7cc0f5"/>
+<g transform="translate(862 346)" stroke="#0f2442" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<rect x="9.5" y="15" width="13" height="9.5" rx="2"/>
+<path d="M12.5 15 V12 A3.5 3.5 0 0 1 19.5 12 V15"/>
+</g>
+<circle cx="975" cy="352" r="11" fill="#0f2442"/>
+<text x="975" y="356.2" class="badge" text-anchor="middle">6</text>
+<text x="906" y="358" class="title">Token</text>
+<text x="906" y="376" class="sub">OAuth2 server</text>
+<path d="M 170 110 L 224 110" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<path d="M 400 110 L 432 110" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<path d="M 600 110 L 632 110" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<path d="M 712 222 L 712 246" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<path d="M 780 272 L 848 272" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<path d="M 780 360 L 848 360" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<rect x="40.0" y="429" width="58.5" height="22" rx="11" fill="#0f2442" stroke="#0f2442"/>
+<text x="69.25" y="444" class="pill mono" text-anchor="middle" fill="#ffffff">iRule</text>
+<text x="106.5" y="444" class="note">you attach it</text>
+<rect x="206.6" y="429" width="58.5" height="22" rx="11" fill="#ffffff" stroke="#0f2442"/>
+<text x="235.83" y="444" class="pill mono" text-anchor="middle" fill="#0f2442">iRule</text>
+<text x="273.08" y="444" class="note">the iApp attaches it</text>
+<rect x="416.3" y="429" width="58.5" height="22" rx="11" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+<text x="445.53" y="444" class="pill mono" text-anchor="middle" fill="#334155">iRule</text>
+<text x="482.78" y="444" class="note">called, never attached</text>
+<text x="1000" y="436" class="note" text-anchor="end">The iApp installs HSSR and the helper on request.</text>
+<text x="1000" y="452" class="note" text-anchor="end">CERT_CHECK only when the certificate check is on.</text>
+<text x="1000" y="468" class="note" text-anchor="end">Names drop the MIDEYE_SHIELD_ prefix.</text>
+</svg>
