@@ -46,6 +46,7 @@ set cases [list \
     {[clock seconds]} \
     {"; log local0. injected; set x "} \
 ]
+lappend cases "a[format %c 125]b" "a[format %c 123]b" "[format %c 125][format %c 123]"
 
 foreach s $cases {
     set esc [_escape_answer $s]
@@ -58,6 +59,15 @@ foreach s $cases {
     assert {$reloaded eq $s} "escaped answer reloads unchanged: $s"
 
     assert {[_unescape_answer $esc] eq $s} "escaping round-trips: $s"
+
+    # The string sits inside the braced RULE_INIT body, whose brace counting
+    # does not stop at quotes.
+    set got "<threw>"
+    catch {
+        eval [format {proc probe {} { set r "%s" ; return $r }} $esc]
+        set got [probe]
+    }
+    assert {$got eq $s} "escaped answer survives a braced body: $s"
 }
 
 # The salt is the one answer read back out of a deployed iRule, when the

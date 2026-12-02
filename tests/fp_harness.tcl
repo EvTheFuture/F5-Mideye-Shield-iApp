@@ -10,14 +10,13 @@ rename dict ""
 # Run the iRule's own RULE_INIT so the statics under test come from the source
 # of truth rather than a copy here that drifts. Other event bodies are kept so
 # a test can drive them against stubbed iRule commands.
-array set ::EVENT_BODY {}
-proc when {event body} {
-    if { $event eq "RULE_INIT" } { uplevel #0 $body }
-    set ::EVENT_BODY($event) $body
-}
+source [file join [file dirname [info script]] when_stub.tcl]
 
 proc md5 {s}    { return [binary format H* [lindex [exec openssl dgst -md5    -r << $s] 0]] }
 proc sha256 {s} { return [binary format H* [lindex [exec openssl dgst -sha256 -r << $s] 0]] }
+proc crc32 {s}  { return [zlib crc32 $s] }
+
+source [file join [file dirname [info script]] table_model.tcl]
 
 namespace eval ::static {}
 
@@ -35,6 +34,17 @@ source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_TRAFFIC.t
 # A test that replaces one of the sourced procs does so itself, so every stub
 # is visible in the test that relies on it.
 proc LOG_DEBUG {args} {}
+
+# A new TMM for the old-shape flag: its copy is gone, so the next request reads the entry.
+# A TMOS connection starts with none of the per-connection variables; a harness interpreter keeps them.
+set ::CONN_VARS {ms_traffic_ja3 ms_traffic_ja4 ms_traffic_tls_version ms_traffic_alpn ms_traffic_reported
+    ms_traffic_shed ms_traffic_pend ms_traffic_pend_ep ms_traffic_pend_dp ms_traffic_pend_hp
+    ms_traffic_pend_src ms_traffic_pend_seen ms_traffic_hello_ms ms_traffic_handshake_ms}
+proc new_connection {} { uplevel #0 [list unset -nocomplain {*}$::CONN_VARS] }
+
+proc old_shape_reread {} {
+    unset -nocomplain static::MIDEYE_SHIELD_traffic_tmm_old_shape static::MIDEYE_SHIELD_traffic_tmm_old_shape_second
+}
 
 source [file join [file dirname [info script]] assert.tcl]
 
@@ -106,4 +116,67 @@ proc corpus_reference {{legver 0x0303}} {
         [mkext 0x002d [binary format cc 1 1]] [ext_sv] \
         [mkext 0x001b [binary format ccc 2 0 2]] [mkext 0x4469 ""] \
         [ext_padding]] A "" $legver]
+}
+
+# A Chrome-shaped hello: GREASE as the first cipher, as the first and last
+# extension, and first in the groups and the versions, beside an
+# X25519MLKEM768-sized key share (1,735 bytes in all).
+proc corpus_chrome {} {
+    set c [be16 0x3a3a]
+    foreach x {1301 1302 1303 c02b c02f c02c c030 cca9 cca8 c013 c014 009c 009d 002f 0035} {
+        append c [binary format H4 $x]
+    }
+    set g "[be16 0x2a2a][be16 0x11ec][be16 0x001d][be16 0x0017][be16 0x0018]"
+    set ks "[be16 0x2a2a][be16 1][be8 0][be16 0x11ec][be16 1216][string repeat \x22 1216]"
+    append ks "[be16 0x001d][be16 32][string repeat \x33 32]"
+    return [build_hello $c [list [mkext 0x8a8a ""] [ext_sni] [mkext 0x0017 ""] [mkext 0xff01 [be8 0]] \
+        [mkext 0x000a "[be16 [string length $g]]$g"] [ext_pointfmt] [mkext 0x0023 ""] [ext_alpn] \
+        [mkext 0x0005 "\x01\x00\x00\x00\x00"] [ext_sigalgs_full] [mkext 0x0012 ""] \
+        [mkext 0x0033 "[be16 [string length $ks]]$ks"] [mkext 0x002d [binary format cc 1 1]] \
+        [mkext 0x002b "[be8 6][be16 0x5a5a][be16 0x0304][be16 0x0303]"] \
+        [mkext 0x001b [binary format ccc 2 0 2]] [mkext 0x44cd "[be16 3][be8 2]h2"] \
+        [mkext 0xfe0d [string repeat \x44 200]] [mkext 0x1a1a [be8 0]]] B [string repeat \x55 32]]
+}
+
+# A browser's first TLS record, recorded in tests/hellos/<name>.hex: hex lines,
+# after the comment lines that say where it came from.
+set ::HELLOS_DIR [file join [file dirname [info script]] hellos]
+proc recorded_hello {name} {
+    set f [open [file join $::HELLOS_DIR $name.hex]]
+    set hex ""
+    foreach line [split [read $f] "\n"] {
+        if { ![string match "#*" $line] } { append hex [string trim $line] }
+    }
+    close $f
+    return [binary format H* $hex]
+}
+
+# A hello that ends after its compression methods: no extension block at all,
+# which TLS 1.2 allows.
+proc build_hello_noext {ciphers} {
+    set body [be16 0x0303]
+    append body [string repeat A 32] [be8 0]
+    append body [be16 [string length $ciphers]] $ciphers
+    append body [be8 1] [be8 0]
+    set hs "[be8 1][be8 0][be16 [string length $body]]$body"
+    return "[be8 0x16][be16 0x0301][be16 [string length $hs]]$hs"
+}
+
+# --- lists at the iteration bound ---------------------------------------------
+proc many_ciphers {n} {
+    set c ""
+    for { set i 0 } { $i < $n } { incr i } { append c [be16 [expr { 0x1300 + ($i % 200) }]] }
+    return $c
+}
+proc many_u16_ext {type n} {
+    set body ""
+    for { set i 0 } { $i < $n } { incr i } { append body [be16 [expr { 0x0100 + ($i % 200) }]] }
+    return [mkext $type "[be16 [string length $body]]$body"]
+}
+# n empty extensions of distinct types from 0x0100, none of them GREASE or a
+# type the fingerprints read.
+proc many_exts {n} {
+    set l [list]
+    for { set i 0 } { $i < $n } { incr i } { lappend l [mkext [expr { 0x0100 + $i }] ""] }
+    return $l
 }

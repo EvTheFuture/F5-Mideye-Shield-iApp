@@ -10,12 +10,14 @@ set ::SCORE     0
 proc LOG_WARNING {args} { lappend ::LOGS "WARNING [join $args]" }
 proc LOG_INFO    {args} { lappend ::LOGS "INFO [join $args]" }
 proc LOG_DEBUG   {args} {}
-proc class {op value cmp dg} {
+proc class {op args} {
+    set dg [lindex $args end]
+    if { $op eq "size" } { return $::BLACKLIST }
     if { [string match "*BLACKLIST" $dg] } { return $::BLACKLIST }
     if { [string match "*WHITELIST" $dg] } { return $::WHITELIST }
     return 0
 }
-proc _FETCH_IP_SCORE {client_ip cache_time} { return $::SCORE }
+proc _FETCH_IP_SCORE {client_ip cache_time {now ""}} { return $::SCORE }
 
 set static::MIDEYE_SHIELD_disabled         0
 set static::MIDEYE_SHIELD_score_hard_deny  80
@@ -24,6 +26,7 @@ set static::MIDEYE_SHIELD_score_warn       50
 proc reset {dry} {
     array unset ::TBL
     array unset ::TBL_EXP
+    reset_tmm
     set ::LOGS      [list]
     set ::BLACKLIST 0
     set ::WHITELIST 0
@@ -40,6 +43,7 @@ reset 1
 set ::BLACKLIST 1
 assert {[_VALIDATE 1.2.3.4 300] == 1} "dry run allows a blacklisted IP"
 assert {[logged "*DRY RUN*"] == 1} "dry run says what it would have denied (blacklist)"
+_HOUSEKEEP [clock seconds]
 assert {[table lookup -subtable "MIDEYE_SHIELD" "stat_blacklisted"] == 1} \
     "dry run still counts the blacklist hit"
 

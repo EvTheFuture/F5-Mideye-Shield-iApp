@@ -1,136 +1,158 @@
 # Mideye Shield iApp for F5 BIG-IP
 
 An iApp template that puts [Mideye Shield](https://www.mideye.com/) IP
-reputation in front of a BIG-IP Virtual Server. It scores the connecting
-address against the Shield API and denies, warns or allows before the
-application ever sees the connection, and it can report authentication
-outcomes back so future scoring improves.
-
-Everything is packaged as a single importable template,
-[`iApp/MIDEYE_SHIELD.tmpl`](iApp/MIDEYE_SHIELD.tmpl), generated from the iRule
-sources in this repository.
+reputation in front of BIG-IP Virtual Servers. You import one file,
+[`iApp/MIDEYE_SHIELD.tmpl`](iApp/MIDEYE_SHIELD.tmpl), which is generated from
+the iRule sources in this repository.
 
 ## What it does
 
-| iRule | Attach it to | What it does |
-|---|---|---|
-| `MIDEYE_SHIELD_CONNECTION` | any Virtual Server to protect | Scores the client IP at `CLIENT_ACCEPTED`, before any application data is exchanged, and rejects there. |
-| `MIDEYE_SHIELD_APM` | an APM Virtual Server | Gates an access policy on the IP score before credentials are processed, and reports the authentication outcome back to Shield. |
-| `MIDEYE_SHIELD_TRAFFIC` | an HTTP (or HTTPS) Virtual Server to fingerprint | Reports JA3/JA4 TLS client fingerprints and request metadata for **all** traffic, not just authentication attempts. On by default, wherever you attach it. |
-| `MIDEYE_SHIELD_COMMON` | — | Shared library: scoring, caching, the API client, logging. Every setting lives in its `RULE_INIT`. |
+- **Scores each client address** against the Shield API when a connection
+  opens, and refuses an address whose score is at or above the hard deny
+  threshold.
+- **Gates an APM sign-in** on the same score, and reports the sign-in outcome
+  back to Shield.
+- **Reports client fingerprints** (JA3, JA4 and request metadata) for all
+  HTTP traffic, not only for sign-ins.
+- **Checks HTTP requests against a virtual-patching rule set** that Shield
+  publishes. By default it only counts matches.
 
-Outbound calls to the Shield API go over HSSR, the sideband requester bundled
-in `HSSR/`.
+![The client connects to the Virtual Servers you protect, where you attach the CONNECTION, APM and TRAFFIC iRules. They call the COMMON, VPATCH and FILTER libraries, which keep per-TMM state in static:: variables and shared state in the session table. The libraries call HSSR, and the caller waits while a helper Virtual Server sends the call over HTTPS. The iApp attaches HSSR_helper and a Server SSL profile to the helper it installs, and CERT_CHECK when the certificate check is on. Mideye Shield answers through the Shield API (score, events, rule set, hit reports) and an OAuth2 token server.](docs/images/architecture-parts.svg)
+
+## What to attach where
+
+Deploying the template creates the iRules. It attaches none of them to your
+Virtual Servers: you do that.
+
+| iRule | Attach it to | What it does | Read more |
+|---|---|---|---|
+| `MIDEYE_SHIELD_CONNECTION` | each Virtual Server to protect | Scores the client address when the connection opens, and rejects a refused one. | [Scoring and blocking](docs/scoring.md) |
+| `MIDEYE_SHIELD_APM` | an APM Virtual Server | Gates the access policy on the score, and reports the sign-in outcome. | [Sign-in events](docs/sign-in-events.md) |
+| `MIDEYE_SHIELD_TRAFFIC` | an HTTP or HTTPS Virtual Server | Reports client fingerprints for each request, query strings and header names included. On the Virtual Servers that you also select under *Virtual Servers with Virtual Patching* in the iApp form, it runs virtual patching. | [Traffic intelligence](docs/traffic-intelligence.md), [Virtual patching](docs/virtual-patching.md) |
+| `MIDEYE_SHIELD_CERT_CHECK` | the HSSR helper Virtual Server | Resets a call to the Shield API when the API's certificate does not name the host called. The iApp attaches it to the helper it installs, when the certificate check is on. | [API client](docs/api-client.md) |
+| `MIDEYE_SHIELD_COMMON`, `MIDEYE_SHIELD_VPATCH`, `MIDEYE_SHIELD_FILTER` | nothing | Libraries that the other iRules call. | [Architecture](docs/architecture.md) |
+
+- **Settings:** you enter them in the iApp form. A reconfigure writes them
+  into the `RULE_INIT` of `MIDEYE_SHIELD_COMMON`; do not edit them there.
+- **Data groups:** the iApp creates `MIDEYE_SHIELD_WHITELIST` and
+  `MIDEYE_SHIELD_BLACKLIST` in the partition, when they are missing. The
+  whitelist starts with the RFC 1918 ranges, so private addresses are never
+  scored. [Before you deploy](docs/deploying.md#before-you-deploy) says why
+  that matters behind a proxy.
+- **The API path:** the iRules reach the Shield API through HSSR, a sideband
+  iRule, and a small helper Virtual Server. Let the iApp install both.
+- **The log:** the iRules log to `/var/log/ltm`.
+
+## What can refuse a client
+
+**Shield fails open.** A path that ends without a verdict allows the
+connection: the API down, slow or rejecting the credentials, or an error in
+the check itself. Only these refuse:
+
+- `MIDEYE_SHIELD_CONNECTION` refuses a blacklisted address, or an address with
+  a score at or above *Hard Deny Threshold*. In *Dry Run Mode* it refuses
+  none.
+- In your access policy, a branch on `session.custom.shield.allow` can deny a
+  sign-in.
+- A virtual-patching Block rule answers 403 to one request. *Virtual Patching
+  in Monitor Only* is Yes by default, so no rule blocks until you change it.
+  In *Dry Run Mode*, no rule blocks.
+
+`MIDEYE_SHIELD_CERT_CHECK` refuses only the iApp's own calls to the API, never
+a client.
 
 ## Requirements
 
-- BIG-IP 17.1 or later — 14.x, 15.1 and 16.1 have all reached F5 End of
-  Technical Support, and 17.1 is the oldest branch F5 still supports
-- Shield API credentials (client ID and secret) from Mideye
-- Outbound HTTPS to the Shield API, and a DNS resolver the BIG-IP can use
+- BIG-IP 17.1 or later.
+- Shield API credentials (a client ID and secret) from Mideye. The rule-set
+  fetch needs the `Shield.Query` role on that API client.
+- Outbound HTTPS to the Shield API, and a DNS resolver that the BIG-IP can use.
 
 ## Installing
 
-1. Get the template — download `iApp/MIDEYE_SHIELD.tmpl` from this repository,
+Before step 1, read [Before you deploy](docs/deploying.md#before-you-deploy):
+save a UCS archive, and deploy one Application Service per BIG-IP.
+
+1. Get the template: download `iApp/MIDEYE_SHIELD.tmpl` from this repository,
    or take the artifact from a run of the **Build iApp template** workflow.
-2. On the BIG-IP: **iApps ›› Templates ›› Import**, select the file.
+2. On the BIG-IP: **iApps ›› Templates ›› Import**, and select the file.
 3. **iApps ›› Application Services ›› Create**, choose the `MIDEYE_SHIELD`
    template, and fill in at least the API base URL, client ID and secret.
-4. Attach `MIDEYE_SHIELD_CONNECTION` (and `MIDEYE_SHIELD_APM` for APM virtual
-   servers) to the Virtual Servers you want protected, and
-   `MIDEYE_SHIELD_TRAFFIC` to those you want fingerprinted.
+   Under *HSSR Helper*, choose *Install an HSSR helper for me* (the default
+   is *Use an existing HSSR helper*). Set *Dry Run Mode* to **Yes** (the
+   default is No) before you attach anything: nothing is refused, and
+   `/var/log/ltm` says what would have been.
+4. Attach `MIDEYE_SHIELD_CONNECTION` to the Virtual Servers to protect. Attach
+   `MIDEYE_SHIELD_TRAFFIC` to the HTTP Virtual Servers to fingerprint or to
+   protect with virtual patching. Read
+   [Where to attach it](docs/traffic-intelligence.md#where-to-attach-it) first:
+   reporting is on by default, so the iRule starts sending query strings and
+   header names at once. For virtual patching, also reconfigure and select the
+   Virtual Server under *Virtual Servers with Virtual Patching*.
+5. For an APM Virtual Server, attach `MIDEYE_SHIELD_APM` and add two iRule
+   Event agents to the access policy:
+   - Add `MIDEYE_SHIELD-VALIDATE_IP` before the logon page. Branch on
+     `expr {[mcget session.custom.shield.allow] != 0}`: `1` proceeds, an
+     explicit `0` denies, and an unset variable proceeds.
+   - After authentication, add a *Variable Assign* agent that sets
+     `session.custom.shield.reason`, and `session.custom.shield.method` for a
+     success. Then add `MIDEYE_SHIELD-REPORT_AUTH_RESULT` after it.
+     [Sign-in events](docs/sign-in-events.md#the-access-policy) lists the
+     values.
 
-Installation is deliberately manual. Nothing here deploys to a BIG-IP, so the
-path this repository exercises is the same one a customer follows.
+   The header of `iRules/MIDEYE_SHIELD_APM.tcl` shows where the agents go.
+6. Set *Dry Run Mode* to **No** once the log shows only the refusals you
+   expect.
 
-### Traffic intelligence
+Installation is manual on purpose. Nothing in this repository deploys to a
+BIG-IP, so the path it tests is the path that you follow.
 
-`MIDEYE_SHIELD_TRAFFIC` is **on by default** and reports on every connection to
-the Virtual Servers you attach it to, not only on authentication attempts.
-Deploying the template does not attach it anywhere, so attaching it is what
-starts reporting.
+[Deploying](docs/deploying.md) has the settings you choose, upgrades and the
+full back-out steps.
 
-List it **after** `MIDEYE_SHIELD_CONNECTION` when both are on the same Virtual
-Server, so the enforcement decision completes first.
+## Backing out
 
-Attach it only where the **client speaks first** — TLS, and HTTP over it.
-Capturing the handshake holds the server-side connection back until the client
-sends, which hangs any protocol whose server greets first (SSH, SMTP, FTP,
-MySQL). It is not safe on a general-purpose TCP Virtual Server.
+Each step takes effect when you reconfigure the Application Service. You
+detach nothing:
 
-It also needs an **HTTP profile**: events are built in `HTTP_REQUEST`, so a TLS
-Virtual Server without one parses the handshake and then reports nothing.
+- **Stop refusing:** set *Dry Run Mode* to **Yes**.
+- **Stop scoring:** set *Bypass Scoring* to **Yes**.
+- **Stop reporting traffic:** set *Report client fingerprints for all traffic*
+  to **No**.
+- **Stop virtual patching:** set *Turn Off Virtual Patching* to **Yes**.
 
-[docs/traffic-intelligence.md](docs/traffic-intelligence.md) lists everything
-that leaves the device. Read it before attaching the iRule.
+Before you detach `MIDEYE_SHIELD_APM`, read
+[Backing out](docs/deploying.md#backing-out): the access policy must branch on
+`!= 0` first.
+
+## Documentation
+
+| Page | What it covers |
+|---|---|
+| [Architecture](docs/architecture.md) | The parts, a connection's life, what leaves the device, and the terms TMM, `static::` variable and session table |
+| [Deploying](docs/deploying.md) | Before you deploy, the settings, upgrades and backing out |
+| [Scoring and blocking](docs/scoring.md) | The score check, the cache, the lists and block reports |
+| [Sign-in events](docs/sign-in-events.md) | The APM agents and what a sign-in event carries |
+| [Traffic intelligence](docs/traffic-intelligence.md) | What the traffic events carry, and where to attach the iRule |
+| [Traffic intelligence internals](docs/traffic-internals.md) | How the events are built, buffered and bounded, for a developer or a deep check |
+| [Virtual patching](docs/virtual-patching.md) | The rule set, Block and Monitor, the breaker, hit reports, what it trusts and how it fails |
+| [The event buffer](docs/event-buffer.md) | Why events go in batches from a closing connection |
+| [The API client](docs/api-client.md) | HSSR, the helper, the certificate check and *API Timeout* |
+| [Trade-offs](docs/trade-offs.md) | Who waits or pays for each design choice, with the evidence |
+| [Developing](docs/developing.md) | Building the template, the tests and the repository layout |
 
 ## Building the template
 
-`iApp/MIDEYE_SHIELD.tmpl` is generated, and committed so that it can be
-imported without a build step. CI fails if it drifts from its sources, so
-regenerate and commit it whenever an iRule or a setting changes:
+`iApp/MIDEYE_SHIELD.tmpl` is generated and committed. Regenerate it whenever
+an iRule or a setting changes:
 
 ```sh
 make                    # prompts for the new version
-make VERSION=1.2.0      # or stamp one non-interactively
-make check-version      # the version rule below
+make test               # the Tcl test suite
 ```
 
-**The version is one patch level above the upstream master.** Everything
-here reaches the public repository as a single pull request, so the template
-carries that pull request's version: whatever
-`EvTheFuture/F5-Mideye-Shield-iApp` master has, plus 0.0.1, for every PR in
-this repository until that one merges. CI checks it on every pull request.
-
-The generator validates as it builds: unbalanced braces, statics with no
-matching form field, and lines whose quoting would break tmsh's parser on
-import all fail the build rather than the deployment.
-
-The embedded copy of each iRule keeps its header and drops the other comments
-and blank lines. tmsh refuses a rule body over 65535 characters, and
-`MIDEYE_SHIELD_COMMON` is past that with its comments in; the build fails if a
-stripped body comes within 2 kB of the limit. `tests/test_deployed_bodies.tcl`
-checks that each stripped copy defines exactly what its source does.
-
-## Developing
-
-```sh
-make test                  # the Tcl test suite
-make mutate                # break one behaviour at a time, require a failure
-bash tools/lint-irules.sh  # reject Tcl that TMM cannot run
-```
-
-Two things are worth knowing before changing an iRule:
-
-**TMM's Tcl is 8.4-era.** No `dict`, `lassign`, `{*}`, `try` or `puts`. A
-desktop `tclsh` is 8.6 and runs all of them happily, so neither the tests nor
-review catches this — only the BIG-IP does, at iRule load time, after the
-template is already on the box. `tools/lint-irules.sh` moves that failure into
-CI.
-
-**The deploy is tested too.** `tests/test_deploy_dry_run.tcl` runs the
-template's implementation block against stubbed `tmsh` commands: every iRule
-is created, each body is under tmsh's 65535-character limit after real
-substitution, no placeholder survives, and answers with quotes or backslashes
-reach their statics intact. It is the only thing that runs the tmsh side
-before a BIG-IP does.
-
-**The tests are guarded by mutation testing.** `make test` passing says nothing
-about assertions that cannot fail; `make mutate` breaks a specific behaviour
-and requires the suite to notice. It also fails when a mutation's anchor text
-no longer matches, so a refactor cannot silently leave it checking nothing.
-
-## Layout
-
-```
-iApp/MIDEYE_SHIELD.tmpl   the generated template - import this
-iApp/builder/             generator, settings (the iApp form), base template
-iRules/                   iRule sources
-HSSR/                     bundled sideband requester
-tests/                    Tcl tests, run against the iRule sources
-tools/                    lint and mutation checks
-docs/                     feature documentation
-```
+[Developing](docs/developing.md) has the version rule, the tools and the
+other checks.
 
 ## Licensing
 

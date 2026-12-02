@@ -56,6 +56,23 @@ assert {[lindex [lindex $::FLUSHED 0] 3] == 1000}         "it passes the cap the
 assert {[lindex $::ENQUEUED 0] eq [lindex [lindex $::FLUSHED 0] 0]} \
     "the buffer written on request is the buffer flushed on close"
 
+# --- the old buffer is drained only after a flush the API accepted ------------
+# A refused flush sets the TMM's backoff, which the drain also reads. The gate
+# is kept all the same: it saves the call on every refused flush.
+set ::DRAINED [list]
+proc _FLUSHED {sent} { lappend ::DRAINED flushed }
+proc _DRAIN_SHARED_BUFFER {} { lappend ::DRAINED drain }
+rename _FLUSH_IF_DUE _flush_plain
+proc _FLUSH_IF_DUE { sub batch interval maxbuf } { return $::FLUSH_RESULT }
+foreach {result drained} {"1 1 2" 1 "0 1 2" 0 "" 0} {
+    set ::FLUSH_RESULT $result
+    set ::DRAINED [list]
+    closed
+    assert {[expr { "drain" in $::DRAINED }] == $drained}         "a flush result of '$result' [expr { $drained ? {drains} : {does not drain} }] the old buffer"
+}
+rename _FLUSH_IF_DUE ""
+rename _flush_plain _FLUSH_IF_DUE
+
 # --- turned off means inert ---------------------------------------------------
 set static::MIDEYE_SHIELD_traffic_enabled 0
 closed

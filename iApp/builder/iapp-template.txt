@@ -7,77 +7,156 @@ sys application template /Common/MIDEYE_SHIELD {
     actions {
         definition {
             html-help {
-                <p>Mideye Shield iApp template. Configure the settings below to deploy
-                the four Mideye Shield iRules (MIDEYE_SHIELD_COMMON, MIDEYE_SHIELD_APM,
-                MIDEYE_SHIELD_CONNECTION, MIDEYE_SHIELD_TRAFFIC) together with the
-                supporting data groups (MIDEYE_SHIELD_WHITELIST,
-                MIDEYE_SHIELD_BLACKLIST).</p>
+                <p>Mideye Shield iApp template. It deploys the Mideye Shield iRules
+                (MIDEYE_SHIELD_COMMON, MIDEYE_SHIELD_CONNECTION, MIDEYE_SHIELD_APM,
+                MIDEYE_SHIELD_TRAFFIC, MIDEYE_SHIELD_FILTER, MIDEYE_SHIELD_VPATCH,
+                MIDEYE_SHIELD_CERT_CHECK)
+                and the data groups
+                MIDEYE_SHIELD_WHITELIST and MIDEYE_SHIELD_BLACKLIST.</p>
                 <p>Deploying the template creates the iRules; it does not attach them
                 to anything. Each one takes effect on the Virtual Servers you apply
-                it to.</p>
-                <p>On first deployment the whitelist is populated with RFC1918 defaults
-                and the blacklist is created empty. On upgrade, both lists are
-                preserved as-is so any administrator edits survive.</p>
-                <p>HSSR Helper: the Mideye Shield iRules use the HTTP Super SIDEBAND
-                Requester (HSSR) to reach the Shield API. Under "HSSR Helper" you can
-                either point the iApp at an existing HSSR iRule and helper virtual
-                server, or have the iApp install a bundled HSSR for you. When you
-                choose "Install for me", the iApp creates the HSSR iRules and a
-                helper virtual server (MIDEYE_SHIELD_HSSR, MIDEYE_SHIELD_HSSR_helper,
-                MIDEYE_SHIELD_HSSR_helper_vs) owned by this application service. They
-                are upgraded automatically when you reconfigure and removed if you
-                delete the service, so do not point other applications at the
-                bundled helper. The helper virtual server uses SNAT automap, is
-                disabled on all VLANs (sideband only), and uses the Server SSL
-                profile you select.</p>
-                <p>Blocked-connection reporting: when enabled, the iApp reports
-                every connection it blocks on reputation grounds (a blacklist
-                match, or a score at or above the hard deny threshold) to the
-                Shield API, so blocks made on your behalf count towards an IP's
-                reputation. Connections refused for any other reason are not
-                reported, and nothing is reported while Dry Run Mode is on. One
-                event is reported per refused TCP connection, so a single
-                browser may produce several. Events are buffered and sent in
-                batches. A batch goes out once N events are buffered, or T
-                seconds after the previous batch, whichever comes first. If the
-                buffer fills faster than it can be sent, further events are
-                dropped and a warning is logged. Dropped reports never affect
-                whether a connection is blocked.</p>
-                <p>Traffic Intelligence: on by default, and active on any Virtual
-                Server you apply the MIDEYE_SHIELD_TRAFFIC iRule to. It reports a
-                TLS and HTTP client fingerprint for every connection there, not
-                only for authentication attempts.</p>
+                it to: MIDEYE_SHIELD_CONNECTION to score every connection,
+                MIDEYE_SHIELD_APM to gate an access policy, MIDEYE_SHIELD_TRAFFIC to
+                report client fingerprints and to check HTTP requests against the
+                virtual-patching rule set. MIDEYE_SHIELD_FILTER and
+                MIDEYE_SHIELD_VPATCH are libraries: attach neither. Virtual
+                patching checks only the Virtual Servers ticked in Virtual Servers
+                with Virtual Patching, and those need MIDEYE_SHIELD_TRAFFIC attached.
+                By default it counts matches and refuses none (Virtual Patching in
+                Monitor Only). With Monitor Only set to No, a request that matches a
+                Block rule is refused with a 403. Turning off traffic reporting does
+                not stop virtual patching.</p>
+                <p>When a connection closes, MIDEYE_SHIELD_TRAFFIC sends Shield the hit
+                report for each ended 5-minute window: rule ids, modes, client
+                addresses (IPv4, or the IPv6 /64) and counts. It does so only when
+                at least one Virtual Server on the device is ticked. A device with no
+                rule set still sends a report, with no rules. A 403, 404 or 422
+                answer pauses reports for an hour.</p>
+                <p><b>Shield fails open.</b> Every path that ends without a verdict
+                allows the connection: the API down, slow or rejecting the
+                credentials, or an error in the check itself. Only a
+                blacklist match or a score at or above the hard deny threshold
+                refuses a connection, and only a virtual-patching Block rule
+                refuses a request, with a 403. In Dry Run Mode nothing does.</p>
+                <p><b>Which address is scored.</b> Shield scores the address the
+                BIG-IP sees, the TCP peer. Behind a CDN, a proxy or another load
+                balancer, that is the intermediary, not the client. On first
+                deployment the whitelist holds the RFC1918 ranges (10.0.0.0/8,
+                172.16.0.0/12, 192.168.0.0/16) and the blacklist is empty; a
+                whitelisted address is never scored, so behind a proxy that connects
+                from a private address every client passes unchecked. On upgrade
+                both lists are left as they are.</p>
+                <p><b>The client secret</b> is entered in a masked field and kept
+                encrypted with the application service, but MIDEYE_SHIELD_COMMON has
+                to hold it in clear to use it: anyone who can read iRules, a UCS
+                archive or a QKView can read the secret. Use credentials issued for
+                this device alone.</p>
+                <p><b>HSSR Helper:</b> the iRules reach the Shield API through the
+                HTTP Super SIDEBAND Requester (HSSR). You can point the iApp at an
+                existing HSSR iRule and helper virtual server, or have it install a
+                bundled one. When it installs one, the iApp creates the HSSR iRules
+                and a helper virtual server (MIDEYE_SHIELD_HSSR,
+                MIDEYE_SHIELD_HSSR_helper, MIDEYE_SHIELD_HSSR_helper_vs) owned by this
+                application service: they are upgraded when you reconfigure and
+                removed with the service, so do not point other applications at
+                them. The helper virtual server uses SNAT automap and is enabled on
+                no VLAN, so it takes only sideband connections.</p>
+                <p>By default the installed helper verifies the Shield API's
+                certificate: a Server SSL profile created for it
+                (MIDEYE_SHIELD_HSSR_serverssl) checks the chain against the BIG-IP
+                CA bundle, and MIDEYE_SHIELD_CERT_CHECK checks that the certificate
+                names the host being called. A failed check refuses the connection
+                before any credential is sent, logs an error, and Shield fails open.
+                If this BIG-IP reaches the Internet through a TLS-inspecting proxy,
+                turn the check off and choose a Server SSL profile that trusts that
+                proxy's CA. The default /Common/serverssl verifies neither the chain
+                nor the name: with the check off and that default, the client secret
+                goes over an unverified connection. With an existing helper, its
+                own Server SSL profile decides; attach MIDEYE_SHIELD_CERT_CHECK to it after the helper iRule
+                for the name check.</p>
+                <p><b>Blocked-connection reporting:</b> when enabled, the iApp
+                reports every connection it refuses on reputation grounds (a
+                blacklist match, or a score at or above the hard deny threshold) to
+                the Shield API, so blocks made on your behalf count towards an IP's
+                reputation. Nothing is reported while Dry Run Mode is on. One event
+                is reported per refused TCP connection, so a single browser may
+                produce several. Events are buffered and sent in batches: a batch
+                goes out when a new event or a closing connection finds its TMM's
+                share of N buffered (N divided by the number of TMMs, rounded up),
+                or T seconds since the last batch, so a lone event after a
+                quiet spell goes at once. An event that arrives within T of a batch
+                waits in the buffer until a later event or closing connection finds
+                a batch due: no timer sends it. Each TMM keeps its own buffer, and
+                a restart or failover loses what is in it. If the buffer fills
+                faster than it can be sent, further events are dropped and a
+                warning is logged. Reporting never changes whether a connection is
+                refused.</p>
+                <p><b>Traffic Intelligence:</b> on by default, and active on any
+                Virtual Server you apply the MIDEYE_SHIELD_TRAFFIC iRule to. It
+                reports an event for each HTTP request there, within a budget
+                (below), not only for authentication attempts. On an APM Virtual Server, requests APM
+                answers itself (its logon pages and /my.policy) raise no HTTP event
+                and are not reported as traffic events; each sign-in outcome APM reports still goes.</p>
                 <ul>
-                <li><b>What leaves the device:</b> the JA3 and JA4 fingerprints,
-                the request method, the destination host, the path without its
-                query string, and the header names in the order the client sent
-                them.</li>
+                <li><b>What leaves the device:</b> the client address and the time;
+                the JA3 and JA4 fingerprints, the highest TLS version offered, offered ALPN protocol and
+                negotiated cipher; the request method, HTTP version, host
+                and request target, query string included (its values too, unless
+                "Blank query values" is Yes); the header names in the
+                order the client sent them; the IP TTL, TCP round-trip time and
+                time from the ClientHello to the first request of the client's
+                connection; a hash of the APM session cookie, never the cookie;
+                the response status; and this device's hostname, or the sensor id
+                you set. A sign-in outcome from APM sends the same TLS values, cipher
+                and TTL, the same hash of the access session, and the User-Agent from the access session. The fingerprint, User-Agent, header names, TTL and times go with
+                a client's first request and again at most
+                every five minutes; its other requests carry the JA4 in their
+                place.</li>
                 <li><b>Header values</b> are reported only for Host,
-                Accept-Language and User-Agent. Cookie is reported by name only:
-                its presence is a fingerprint ingredient and its value is never
-                read. Authorization, Set-Cookie and similar credential headers
+                Accept-Language, User-Agent, the client hints (Sec-CH-UA,
+                Sec-CH-UA-Mobile, Sec-CH-UA-Platform) and the Web Bot Auth
+                headers (Signature-Agent, Signature-Input, Signature). Cookie is reported by name only:
+                its presence is a fingerprint ingredient. Of its values, only the
+                APM session cookie is read, to hash it. Authorization, Set-Cookie and similar credential headers
                 are not reported at all, not even by name.</li>
                 <li><b>Where to apply it:</b> only where the client speaks
-                first, such as TLS or HTTP. Capturing the handshake holds the
-                server-side connection back until the client sends, which would
+                first, such as TLS or HTTP. On each connection it collects, it
+                holds the server side back until the client sends, which would
                 hang a protocol whose server greets first, such as SSH or SMTP.
+                A connection shed by the budget is not held.
                 An HTTP profile is required: a TLS Virtual Server without one
                 collects the handshake but reports nothing.</li>
-                <li><b>Ordering:</b> apply it after MIDEYE_SHIELD_CONNECTION
-                when both are on the same Virtual Server, so the enforcement
-                decision completes first.</li>
-                <li><b>Batching:</b> events are buffered and sent in batches on
-                the same terms as blocked-connection reporting. On a busy
-                Virtual Server the batch is sent as a connection closes, so
-                requests do not wait for it. Where requests arrive further apart
-                than the flush interval, the request itself sends the batch.</li>
-                <li><b>Buffer cap:</b> a buffered event can reach 8 kB, so the
-                cap is a memory figure as much as an event count, though
-                ordinary traffic averages nearer 500 bytes an event. This
-                iRule's buffer lives on a single TMM, so the default 5000
-                reserves at most 40 MB on that one TMM.</li>
+                <li><b>Budget:</b> each TMM fingerprints at most the set number
+                of connections a second, 30 by default, and 0 means no limit.
+                Past half of it, a client address handled in the last five
+                minutes is shed first; past all of it, every new connection is.
+                A shed connection is not parsed and reports no events, and a
+                request past the same count a second is not reported. Fewer
+                events from repeat clients are the first sign, then from new
+                ones. The shed counts appear in the session table's statistics
+                and in one warning in the log, at most every 10 seconds.</li>
+                <li><b>Ordering:</b> beside MIDEYE_SHIELD_CONNECTION on the same
+                Virtual Server, the order does not matter: only this iRule holds
+                and releases the handshake.</li>
+                <li><b>Batching:</b> events are buffered, and the batch is
+                normally sent as a connection closes, so no request waits for it.
+                When the oldest event is twice the flush interval old, or the TMM
+                holds twice its share of the batch size (at most half its share
+                of the cap), the response being reported sends it and waits: for
+                a token request when none is cached, then for the POST. With the
+                default API Timeout and an API that does not answer, that is
+                about 6 s (estimated), up to 23 s (bound).</li>
+                <li><b>Buffer cap:</b> a buffered event can reach 8192 bytes
+                (bound), so the cap is a memory figure as much as an event count,
+                though a browser's events average about 419 bytes, at four short
+                repeat events to one full one (counted). This iRule's cap is
+                shared over the TMMs, rounded up, so the default 5000 holds at
+                most about 41 MB across the box, whatever the number of TMMs (on
+                a box with four, about 10 MB each; bound).</li>
                 <li><b>Failure:</b> reporting never changes whether a connection
-                is served. A failed report is logged and dropped.</li>
+                is served. A failed report is logged and dropped, but without an
+                API token the batch is kept. Either way the buffer pauses for
+                Event Report Retry After.</li>
                 </ul>
             }
             implementation {
@@ -112,6 +191,125 @@ if { $partition eq "" } {
     set partition "Common"
 }
 
+# ---------------------------------------------------------------------------
+# One Application Service of this template per device
+#
+# Every setting is a static:: variable, shared by the whole device, so a second
+# Application Service of this template would overwrite the first one's settings
+# each time either is deployed. Refuse it, naming the other service.
+# ---------------------------------------------------------------------------
+
+# The value of the entry's own "template" property, or "" when it has none.
+# text holds the listing and start is the index just after the entry's opening
+# brace. Properties come in alphabetical order, so lists and tables, which hold
+# administrators' values, come before the template: only the entry's top level
+# counts. A character scan keeps the depth; it runs once per deploy. Braces,
+# quotes and backslashes are compared by character code because tmsh counts
+# every literal brace and needs an even number of quotes on each line.
+proc _MIDEYE_SHIELD_entry_template { text start } {
+    set depth 0
+    set quoted 0
+    set len [string length $text]
+    for { set i $start } { $i < $len } { incr i } {
+        set ch [string index $text $i]
+        scan $ch %c code
+        if { $quoted } {
+            if { $code == 92 } {
+                incr i
+            } elseif { $code == 34 } {
+                set quoted 0
+            }
+        } elseif { $code == 34 } {
+            set quoted 1
+        } elseif { $code == 123 } {
+            incr depth
+        } elseif { $code == 125 } {
+            if { $depth == 0 } {
+                break
+            }
+            incr depth -1
+        } elseif { $depth == 0 && $ch eq "t" && ($i == $start || [string is space [string index $text [expr { $i - 1 }]]]) } {
+            if { [regexp {^template\s+(\S+)} [string range $text $i [expr { $i + 300 }]] -> tmpl] } {
+                return $tmpl
+            }
+        }
+    }
+    return ""
+}
+
+# Parse the one-line or multi-line listing of Application Services into a list
+# of {name template} pairs, names as /partition/folder/name and templates with
+# any leading slash dropped. Raises an error when non-empty text holds no service.
+proc _MIDEYE_SHIELD_parse_services { out } {
+    set out [string trim $out]
+    if { $out eq "" } {
+        return [list]
+    }
+    set starts [regexp -all -inline -indices {(?:^|\n)\s*sys application service\s+(\S+)\s*\x7b} $out]
+    # The regular expression spells its opening brace as a hex escape: tmsh counts a literal one.
+    if { [llength $starts] == 0 } {
+        error "no Application Service in the listing"
+    }
+    set found [list]
+    set n [llength $starts]
+    for { set k 0 } { $k < $n } { incr k 2 } {
+        set whole [lindex $starts $k]
+        set grp [lindex $starts [expr { $k + 1 }]]
+        set name [string range $out [lindex $grp 0] [lindex $grp 1]]
+        # A service listed without its partition is in /Common.
+        if { [string index $name 0] ne "/" } {
+            if { [string first / $name] < 0 } { set name Common/$name }
+            set name /$name
+        }
+        set tmpl [_MIDEYE_SHIELD_entry_template $out [expr { [lindex $whole 1] + 1 }]]
+        if { $tmpl ne "" } {
+            lappend found [list $name [string trimleft $tmpl /]]
+        }
+    }
+    return $found
+}
+
+# Return the other Application Services of this template as full names, or
+# raise an error when the listing cannot be read. A service lives in its own app
+# folder, so the one being deployed is the one whose folder is folder (tmsh::pwd)
+# or whose name is folder/app (tmsh::app_name). Runs via exec tmsh, outside the
+# iApp transaction; "cd /" and "recursive" list every partition and folder.
+proc _MIDEYE_SHIELD_other_services { folder app } {
+    set out [exec tmsh -q -c "cd /; list sys application service recursive one-line"]
+    set others [list]
+    foreach svc [_MIDEYE_SHIELD_parse_services $out] {
+        set name [lindex $svc 0]
+        set tmpl [lindex $svc 1]
+        if { $tmpl ne "MIDEYE_SHIELD" && $tmpl ne "Common/MIDEYE_SHIELD" } {
+            continue
+        }
+        set at [string last / $name]
+        if { [string range $name 0 [expr { $at - 1 }]] eq $folder } {
+            continue
+        }
+        if { $app ne "" && $name eq "$folder/$app" } {
+            continue
+        }
+        lappend others $name
+    }
+    return $others
+}
+
+# The service being deployed: its app folder is tmsh::pwd.
+set _folder [tmsh::pwd]
+set _app ""
+catch { set _app $tmsh::app_name }
+
+# Not known means go on: a listing that fails or cannot be read must not block
+# the deploy; the administrator sees a warning in the deploy output.
+if { [catch { set _others [_MIDEYE_SHIELD_other_services $_folder $_app] } _err] } {
+    puts "Mideye Shield: could not check for another Application Service of this template ($_err). The deploy continues."
+    set _others [list]
+}
+if { [llength $_others] > 0 } {
+    error "Another Application Service of this template is already deployed on this BIG-IP: [join $_others {, }]. Settings are shared by the whole device, so one Application Service of this template per BIG-IP is supported. Remove or reconfigure the other Application Service first."
+}
+
 # Helper: return 1 if the given internal data group is missing, else 0.
 # Runs via exec tmsh (outside the iApp transaction) and treats any error or
 # empty output as missing.
@@ -129,11 +327,11 @@ proc _MIDEYE_SHIELD_dg_missing { dg_path } {
     return 0
 }
 
-# WHITELIST: create with RFC1918 defaults ONLY if absent. Created by piping
-# the command into a separate tmsh -a process, so the group is unowned and
-# admin-editable and never swept. Existing groups are left alone.
+# WHITELIST: create with the RFC1918 ranges ONLY if absent. Created by a
+# separate tmsh -a process, outside the iApp transaction, so the group is
+# unowned, admin-editable and never swept. Existing groups are left alone.
 if { [_MIDEYE_SHIELD_dg_missing /$partition/MIDEYE_SHIELD_WHITELIST] } {
-    exec tmsh -a create ltm data-group internal /$partition/MIDEYE_SHIELD_WHITELIST type ip records add \{ 10.0.0.0/8 \{ \} 172.16.0.0/20 \{ \} 192.168.0.0/16 \{ \} \}
+    exec tmsh -a create ltm data-group internal /$partition/MIDEYE_SHIELD_WHITELIST type ip records add \{ 10.0.0.0/8 \{ \} 172.16.0.0/12 \{ \} 192.168.0.0/16 \{ \} \}
 }
 
 # BLACKLIST: create empty ONLY if absent, same out-of-transaction method.
@@ -163,10 +361,12 @@ if { $::hash__username_salt eq "" } {
     set _existing_salt ""
 
     catch {
-        # Mark-and-sweep converts tmsh::create to tmsh::modify on re-deploy,
-        # so the rule lives in the iApp folder. tmsh::get_config will find
-        # it by short name when run inside the iApp implementation context.
-        set _existing_rule [tmsh::get_config /ltm rule MIDEYE_SHIELD_COMMON]
+        # tmsh::get_config cannot see the application's own objects here: a
+        # reconfigure recreates them in the transaction this script runs in,
+        # so it finds no rule and the salt changed on every reconfigure. A
+        # separate tmsh process sees the saved config, as the data group
+        # checks above do.
+        set _existing_rule [exec tmsh list ltm rule [tmsh::pwd]/MIDEYE_SHIELD_COMMON]
 
         # The salt is the last thing on its line, so a greedy match to the
         # final quote needs no view of how the value itself is escaped.

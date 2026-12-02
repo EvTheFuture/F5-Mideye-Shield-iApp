@@ -28,7 +28,7 @@ proc load {text} {
     $i eval {
         rename dict ""
         namespace eval ::static {}
-        proc when {event body} { if { $event eq "RULE_INIT" } { uplevel #0 $body } }
+        proc when {event args} { if { $event eq "RULE_INIT" } { uplevel #0 [lindex $args end] } }
         proc call {target args} { return [uplevel 1 [linsert $args 0 [lindex [split $target ":"] end]]] }
     }
     $i eval $text
@@ -38,7 +38,7 @@ proc load {text} {
     return [list $procs $statics]
 }
 
-foreach name {MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_TRAFFIC MIDEYE_SHIELD_CONNECTION MIDEYE_SHIELD_APM} {
+foreach name {MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_TRAFFIC MIDEYE_SHIELD_CONNECTION MIDEYE_SHIELD_APM MIDEYE_SHIELD_VPATCH MIDEYE_SHIELD_FILTER} {
     set fh [open [file join $root iRules $name.tcl] r]
     set src [read $fh]
     close $fh

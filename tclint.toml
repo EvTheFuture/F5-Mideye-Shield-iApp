@@ -1,0 +1,6 @@
+# tclint, run by "make lint" and CI on iRules/. Tests redefine built-in commands
+# on purpose; HSSR/ is vendored F5 code.
+exclude = ["tests/", "HSSR/"]
+
+[style]
+line-length = 200

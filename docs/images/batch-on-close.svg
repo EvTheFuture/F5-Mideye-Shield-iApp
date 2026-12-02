@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="384" viewBox="0 0 1000 384">
+<title>A POST with each request holds the client; a batch sent from the closing connection holds no one</title>
+<style>
+text { font-family: Inter, system-ui, sans-serif; }
+.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.title { font-size: 15px; font-weight: 600; fill: #0f2442; }
+.sub { font-size: 12px; fill: #475569; }
+.tab { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; }
+.badge { font-size: 12px; font-weight: 700; fill: #ffffff; }
+.pill { font-size: 11.5px; font-weight: 500; }
+.note { font-size: 11px; fill: #64748b; }
+.head { font-size: 13px; font-weight: 600; fill: #0f2442; }
+.code { font-size: 12px; fill: #0f2442; }
+</style>
+<defs>
+<filter id="lift" x="-10%" y="-10%" width="120%" height="130%">
+<feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f2442" flood-opacity="0.08"/>
+</filter>
+<marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+<path d="M0.5 1 L9.5 5 L0.5 9 Z" fill="#0f2442"/>
+</marker>
+</defs>
+<rect x="0.5" y="0.5" width="999" height="383" rx="18" fill="#ffffff" stroke="#e2e8f0"/>
+<rect x="24" y="24" width="952" height="156" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="44" y="54" class="head">A POST with each request</text>
+<rect x="213.2" y="39" width="88.4" height="22" rx="11" fill="#e2e8f0" stroke="#e2e8f0"/>
+<text x="257.448" y="54" class="pill" text-anchor="middle" fill="#334155">not chosen</text>
+<text x="44" y="98" class="sub">Client</text>
+<text x="44" y="146" class="sub">Shield API</text>
+<rect x="160" y="90" width="600" height="8" rx="4" fill="#cbd5e1"/>
+<text x="200" y="80" class="note" text-anchor="middle">request</text>
+<rect x="210" y="90" width="80" height="8" rx="4" fill="#7cc0f5"/>
+<text x="250" y="80" class="note" text-anchor="middle">waits</text>
+<path d="M 250 102 L 250 130" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<rect x="225.1" y="131" width="49.8" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="250" y="146" class="pill" text-anchor="middle" fill="#0f2442">POST</text>
+<circle cx="200" cy="94" r="5.5" fill="#0f2442" stroke="#ffffff" stroke-width="2"/>
+<text x="380" y="80" class="note" text-anchor="middle">request</text>
+<rect x="390" y="90" width="80" height="8" rx="4" fill="#7cc0f5"/>
+<text x="430" y="80" class="note" text-anchor="middle">waits</text>
+<path d="M 430 102 L 430 130" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<rect x="405.1" y="131" width="49.8" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="430" y="146" class="pill" text-anchor="middle" fill="#0f2442">POST</text>
+<circle cx="380" cy="94" r="5.5" fill="#0f2442" stroke="#ffffff" stroke-width="2"/>
+<text x="560" y="80" class="note" text-anchor="middle">request</text>
+<rect x="570" y="90" width="80" height="8" rx="4" fill="#7cc0f5"/>
+<text x="610" y="80" class="note" text-anchor="middle">waits</text>
+<path d="M 610 102 L 610 130" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<rect x="585.1" y="131" width="49.8" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="610" y="146" class="pill" text-anchor="middle" fill="#0f2442">POST</text>
+<circle cx="560" cy="94" r="5.5" fill="#0f2442" stroke="#ffffff" stroke-width="2"/>
+<text x="760" y="80" class="note" text-anchor="middle">close</text>
+<text x="660" y="146" class="note">every request waits for its POST</text>
+<rect x="24" y="204" width="952" height="156" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="44" y="234" class="head">A batch from the closing connection</text>
+<rect x="285.3" y="219" width="62.6" height="22" rx="11" fill="#0f2442" stroke="#0f2442"/>
+<text x="316.64" y="234" class="pill" text-anchor="middle" fill="#ffffff">chosen</text>
+<text x="44" y="278" class="sub">Client</text>
+<text x="44" y="326" class="sub">Shield API</text>
+<rect x="160" y="270" width="600" height="8" rx="4" fill="#cbd5e1"/>
+<text x="200" y="260" class="note" text-anchor="middle">request</text>
+<text x="200" y="296" class="note" text-anchor="middle">buffered</text>
+<circle cx="200" cy="274" r="5.5" fill="#0f2442" stroke="#ffffff" stroke-width="2"/>
+<text x="380" y="260" class="note" text-anchor="middle">request</text>
+<text x="380" y="296" class="note" text-anchor="middle">buffered</text>
+<circle cx="380" cy="274" r="5.5" fill="#0f2442" stroke="#ffffff" stroke-width="2"/>
+<text x="560" y="260" class="note" text-anchor="middle">request</text>
+<text x="560" y="296" class="note" text-anchor="middle">buffered</text>
+<circle cx="560" cy="274" r="5.5" fill="#0f2442" stroke="#ffffff" stroke-width="2"/>
+<text x="760" y="260" class="note" text-anchor="middle">close</text>
+<text x="776" y="278" class="note">the client has gone</text>
+<path d="M 760 282 L 760 308 Q 760 322 774 322 L 806 322" fill="none" stroke="#0f2442" stroke-width="1.75" marker-end="url(#head)"/>
+<rect x="806.0" y="311" width="88.4" height="22" rx="11" fill="#e9f5fe" stroke="#a6d1f2"/>
+<text x="850.2" y="326" class="pill" text-anchor="middle" fill="#0f2442">POST batch</text>
+<text x="850" y="350" class="note" text-anchor="middle">nobody waits for it</text>
+</svg>

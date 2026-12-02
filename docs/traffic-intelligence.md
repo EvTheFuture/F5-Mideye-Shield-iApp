@@ -1,284 +1,216 @@
 # Traffic intelligence
 
-`MIDEYE_SHIELD_TRAFFIC` reports TLS and HTTP client fingerprints for every
-connection that reaches a Virtual Server it is applied to, not only for
-authentication attempts. Reporting is **on by default**.
+`MIDEYE_SHIELD_TRAFFIC` sends one event to the Shield API for each HTTP
+request on the Virtual Servers you attach it to, within a budget. It reports
+all traffic, not only sign-ins. Reporting is **on by default**, so attaching
+the iRule starts it. Deploying the template attaches it nowhere.
 
-Deploying the iApp creates the iRule but does not attach it to anything.
-Applying it to a Virtual Server is what starts reporting, and it is the only
-step — there is no second switch to find.
+Shield uses the events to see the client software behind an address: its TLS
+fingerprint (JA3 and JA4), its header order and what it asks for. The events
+never change an address's score or refuse a request.
 
-This document covers what the feature sends and why it is built the way it is.
-The iRule itself is `iRules/MIDEYE_SHIELD_TRAFFIC.tcl`.
+![A request goes from the client through the Virtual Server to the traffic iRule. The iRule buffers one event per request. A closing connection flushes the batch through the HSSR helper to the Shield API.](images/traffic-event-flow.svg)
 
-## Before you apply it
+[Traffic intelligence internals](traffic-internals.md) has the detail: the
+event shapes, the fingerprint methods, the budget and how to verify on a
+BIG-IP.
 
-**The client must speak first.** `CLIENT_ACCEPTED` calls `TCP::collect` to
-capture the handshake, and per F5's documentation *"Ordinarily, TCP::collect
-causes the server-side connection to be delayed until the requested data is
-received."* On a protocol where the **server** greets first — SSH, SMTP, FTP,
-MySQL — the client sends nothing, so `CLIENT_DATA` never fires, `TCP::release`
-is never reached, the serverside is never established, and the connection hangs
-until the TCP profile's idle timeout. Every connection, for as long as the iRule
-is attached.
+## Where to attach it
 
-That makes this iRule safe on TLS and HTTP Virtual Servers, and **unsafe on a
-general-purpose TCP Virtual Server** carrying mixed protocols — a firewall-facing
-one especially. Fingerprint on the Virtual Servers whose traffic you actually
-want fingerprinted rather than attaching it broadly.
+- **Only where the client speaks first:** TLS, and HTTP over it. The iRule
+  holds the server-side connection back until the client sends its
+  ClientHello. On a protocol where the server greets first (SSH, SMTP, FTP,
+  MySQL), the connection hangs until the TCP profile's idle timeout. So do not
+  attach it to a general-purpose TCP Virtual Server.
+- **To check a Virtual Server you inherited:** if it has a Client SSL profile
+  or an HTTP profile, the client sends first, and the iRule is safe there. If
+  it has neither, leave the iRule off.
+- **The Virtual Server needs an HTTP profile.** Events are built in
+  `HTTP_REQUEST`. Without an HTTP profile, a TLS Virtual Server parses the
+  handshake and then reports nothing.
+- **A plain-HTTP Virtual Server is fine.** Its events have no `tlsContext`.
+- **The order beside `MIDEYE_SHIELD_CONNECTION` does not matter.** Only
+  `MIDEYE_SHIELD_TRAFFIC` holds and releases the handshake. If another iRule on
+  the Virtual Server releases it first, the events go without a TLS fingerprint,
+  and the connection logs `no ClientHello captured` once.
 
-`MIDEYE_SHIELD_CONNECTION` does not have this constraint. It collects only when
-a connection is waiting on another connection's in-flight score lookup, and
-releases within `api_timeout` either way.
+`MIDEYE_SHIELD_TRAFFIC` records each request at priority 100, before any iRule
+at the default priority answers it.
 
-Order matters when it shares a Virtual Server with `MIDEYE_SHIELD_CONNECTION`.
-List `MIDEYE_SHIELD_TRAFFIC` after it, so the enforcement decision completes
-first. Reporting must never delay a block.
+## What leaves the device
 
-The wrong way round, `MIDEYE_SHIELD_CONNECTION` releases the handshake before
-this iRule can read it: events still arrive, with no TLS fingerprint on any of
-them. That logs `no ClientHello captured` once per connection rather than
-failing silently.
+This is everything an event can carry:
 
-## Turning it off
+- **The client address and the time** of the request (`ipAddress`,
+  `observedAt`).
+- **A summary of the TLS handshake:** JA3 and JA4, the highest TLS version
+  that the client offered, the first ALPN protocol that it offered, and the
+  cipher suite negotiated.
+- **The client's IP TTL** (`tcpContext.ttl`).
+- **Two times:** the TCP round-trip time (`tcpContext.rttMs`), and the time
+  from the ClientHello to the first HTTP request (`tlsContext.handshakeMs`).
+- **A hash of the APM session cookie** (`sessionHash`), never the cookie. The
+  iRule reads the `MRHSession` cookie only to hash it.
+- **Header names,** in the order the client sent them: the first 100, within
+  2048 bytes. `Cookie` is reported by name only.
+- **Header values** for these headers only:
+  - `Host`, `Accept-Language`, and the client hints `Sec-CH-UA`,
+    `Sec-CH-UA-Mobile` and `Sec-CH-UA-Platform`: up to 256 characters each.
+  - `User-Agent`: up to 4096 characters.
+  - The Web Bot Auth headers `Signature-Agent`, `Signature-Input` and
+    `Signature`: up to 512 characters each.
+- **The request method,** the HTTP version, the host (up to 256 characters)
+  and **the request target, query string included** (up to 1024 characters).
+- **The response status** from the origin.
+- **The sensor id:** the iApp's *Sensor id* setting, else this device's
+  hostname.
 
-Set *Report client fingerprints for all traffic* to **No** in the iApp. The
-iRule stays loaded and goes inert: `CLIENT_ACCEPTED` stops collecting the
-handshake and `HTTP_REQUEST` returns immediately, so nothing is parsed,
-buffered or sent. Removing the iRule from the Virtual Server has the same
-effect.
+Never sent:
 
-## What is reported
+- the request or response body;
+- any other header value;
+- the session cookie itself;
+- `Authorization`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`,
+  `Proxy-Authorization`, `X-Csrf-Token` and `X-Xsrf-Token`, not even by name;
+- a header whose name is not an RFC 9110 token. The API would reject the whole
+  batch for it.
 
-The TLS handshake happens once per connection, so the fingerprint and the
-client's header ordering cannot change between requests on that connection.
-They are reported on the first request only. Every later request reports what
-can differ — the method and the destination — plus the JA4, which is what ties
-those requests back to the client that made them when several clients share an
-address.
+Every character outside printable ASCII leaves as a `\uXXXX` escape.
 
-| | First request | Later requests |
+**The query string is sent,** because its names and values often show what a
+scanner probes for. An application that puts a secret in a query, such as a
+password-reset link, reports that secret. *Blank query values* removes the
+values ([below](#blank-query-values)). A secret in a path segment is reported
+with or without that setting. Check your own URL shapes before you attach the
+iRule.
+
+Virtual patching sends separate hit reports.
+[Virtual patching hit reports](traffic-internals.md#virtual-patching-hit-reports)
+lists what they carry.
+
+### What Shield keeps
+
+This is the Shield service's policy, as Mideye states it. Nothing in this
+repository shows or enforces it.
+
+- Shield keeps, for 90 days, the requests that your application rejected and
+  every request that matched a known attack pattern.
+- Of those, it keeps the method, the path with identifiers masked, the query
+  parameter names, the header names, the status, and the values of
+  `User-Agent`, `Host` and `Accept-Language`. For a matched request, it also
+  keeps the matched text, up to 256 characters, which can include a query
+  value.
+- Every other request is reduced to hashes and counters.
+- On request, Mideye switches an installation to hashes only. Nothing in this
+  template selects it.
+
+## Full and slim events
+
+A client's first request carries the full event. Its other requests, on any
+connection, carry a slim event for five minutes. A client is an address, a JA4
+and a User-Agent.
+
+| | Full event | Slim event |
 |---|---|---|
-| `ipAddress`, `observedAt` | ✓ | ✓ |
-| `tlsContext.ja4` | ✓ | ✓ |
-| `tlsContext.ja3`, `.version`, `.alpn`, `.cipherSuite` | ✓ | |
-| `httpContext.method` | ✓ | ✓ |
-| `httpContext.userAgent`, `.headers`, `.httpVersion` | ✓ | |
-| `destination.application` (host), `.resource` (path) | ✓ | ✓ |
-| `source` (sensor identity) | ✓ | ✓ |
+| Address, time, JA4, session hash, sensor id | ✓ | ✓ |
+| Method, host, request target, status | ✓ | ✓ |
+| JA3, TLS version, ALPN, cipher suite | ✓ | |
+| IP TTL, round-trip time, handshake time | ✓ | |
+| User-Agent, header names, other header values, HTTP version | ✓ | |
 
-A slim event is under a third the size of a full one, which is what makes
-reporting on all traffic affordable.
+A slim event is about 40% the size of a full one: 320 bytes against 816 for a
+browser request (counted: `tclsh tests/test_event_bounds.tcl` prints both).
 
-### Privacy
+**The status** comes from the origin's response, over HTTP/1.x only:
 
-Everything that leaves the device, exhaustively:
+- Over HTTP/2, the event is sent at once, without a status.
+- A request that another iRule answers, such as a redirect, is reported
+  without a status.
+- A request that virtual patching refuses is reported with status 403 over
+  HTTP/1.x, and without a status over HTTP/2.
+- A request that the client abandons is reported without a status.
 
-- **Header names**, in the order the client sent them, up to the first 100 and
-  to a byte budget (see [Size](#size)). The order is the fingerprint; the
-  Shield API stores a hash of it. `Cookie` is included by name because its
-  presence is a fingerprint ingredient — its value is never read.
-- **Three header values**, each capped at 256 characters (User-Agent at 4096):
-  - `User-Agent` — the client identity the feature exists to record.
-  - `Host` — the same string already leaves as `destination.application.id`.
-  - `Accept-Language` — names languages, not a person.
-- **The request method**, and **the path without its query string**, capped at
-  1024 characters.
-- **This device's hostname**, as the sensor id, unless the iApp sets one.
+## The budget
 
-Every byte outside printable ASCII leaves as `\u00xx`, one escape per byte, so
-a UTF-8 value arrives as its Latin-1 reading. That is deterministic and the
-receiver can undo it; it is not readable as text until it does.
+Each TMM fingerprints at most *Connections a second each TMM fingerprints*
+(default 30; 0 means no limit).
 
-Dropping the query string keeps out the secrets applications put there by
-convention, but the path itself is reported in full. An application that puts a
-secret in a path segment — a password-reset link, a signed download URL —
-reports that secret. Check your own URL shapes before applying the iRule to a
-Virtual Server that serves them.
+- Up to half the budget, any connection is handled.
+- Past half, only an address that the TMM has not handled in the last 300 s
+  is handled.
+- Past the budget, a connection is shed: the iRule does not hold or parse its
+  handshake, and builds no event for it. Virtual patching still checks its
+  requests.
+- A handled connection's first request is always reported. Each other request
+  takes one from a second count of the same size. Past it, the request is not
+  reported.
 
-JA3 and JA4 are one-way hashes. The headers listed in
-`traffic_forbidden_headers` — `Authorization`, `Set-Cookie`, `X-Api-Key`,
-`X-Auth-Token`, `Proxy-Authorization`, `X-Csrf-Token`, `X-Xsrf-Token` — are not
-reported at all, not even by name.
+So under load, the events are a sample, with fewer from repeat clients first.
+Scoring never reads the budget. The shed counts go to the counters
+`stat_traffic_shed_conns` and `stat_traffic_shed_requests`, and to one warning
+in the log at most every 10 seconds. [Scoring and
+blocking](scoring.md#statistics) says how to read the counters.
 
-The header loop tests each name against `_HEADER_VALUE_CAP` **before** fetching
-anything, so a `Cookie` value never enters Tcl in the first place. `Host` is
-capped to the same length as `destination.application.id` so it cannot be used
-to inflate an event beyond what that field already costs.
+## When it is sent
 
-### Sensor identity
+Events wait in a buffer on each TMM. A closing connection sends them in one
+batch when the TMM holds its share of the batch size, or when the flush
+interval has passed since its last batch. A busy keep-alive or HTTP/2
+connection can make a request send the batch during its response.
+[The event buffer](event-buffer.md) explains who waits and what happens on a
+failure.
 
-Every event carries a `source` block naming the observer:
+## What you can switch
 
-```
-id    the iApp's sensor id, or the hostname resolved at deploy time,
-      or the runtime hostname
-type  always "enforcement_point"
-```
+Under *Traffic Intelligence (client fingerprinting)* in the iApp:
 
-Each unit of an HA pair resolves its own hostname, which is the intent: the
-sensor is the box that saw the request, not the cluster. The deploy-time lookup
-is guarded — an optional telemetry label must never fail a deployment — so it
-can come up empty, and the runtime hostname is the last fallback. Without it a
-default deployment would ship every event unattributed.
+| Setting | Default |
+|---|---|
+| Report client fingerprints for all traffic | Yes |
+| Blank query values | No |
+| Flush after this many buffered events | 1000 |
+| Seconds between batches, at least | 10 |
+| Max buffered events before dropping | 5000 |
+| Connections a second each TMM fingerprints, at most | 30 |
+| Sensor id reported as the event source | This device's hostname |
 
-The type is fixed rather than configurable. Only the honeypot and lab sensor
-types opt traffic into Shield-side raw request capture, and a BIG-IP is
-neither; hard-coding the type keeps customer traffic out of raw capture by
-construction rather than by a dropdown nobody changed.
+**Turning it off:** set *Report client fingerprints for all traffic* to
+**No**. The iRule then holds no handshake and builds no event. Virtual
+patching still runs on the Virtual Servers selected for it, and a closing
+connection still fetches the rule set. Detaching the iRule stops both.
+
+## After a 422
+
+When the Shield API rejects a batch with 422, the iRule drops that batch, and
+reads the answer:
+
+- The answer names an unknown field (`extra_forbidden`): the iRule sends its
+  older event shape for 24 hours.
+- The answer has no readable body: the older shape for one hour.
+- Any other 422: the shape stays. The iRule logs the first 200 characters of
+  the answer.
+
+![The iRule posts a new-shape batch. The Shield API answers 422 because the batch names an unknown field. The iRule sends the old shape for 24 hours, then the new shape again.](images/traffic-old-shape.svg)
+
+The older shape carries the host and the path without its query, in
+`destination`. It has no query, TCP values, handshake time or session hash.
+
+## Blank query values
+
+*Blank query values* empties every value in the query and in path parameters
+(`;name=value`). A part with no clear name and value, such as `7f3a9c` or a
+token that ends in `=`, is sent empty. The `&` separators stay. So
+`/app;jsessionid=8F2A?7f3a9c&id=42` leaves as `/app;jsessionid=?&id=`.
+
+Events already buffered when you switch it on leave as the iRule built them.
 
 ## What it cannot tell you
 
-Three limits worth knowing before you read the data:
-
-- **An HTTP profile is required.** Events are built in `HTTP_REQUEST`, so a TLS
-  Virtual Server without an HTTP profile collects and parses the handshake and
-  then reports nothing at all — silently, for as long as it is attached.
-- **`ipAddress` is the TCP peer.** Behind a CDN or an upstream proxy you
-  fingerprint that intermediary, not the client, and there is no
-  `X-Forwarded-For` path here as there is for scoring.
-- **HTTP/2 changes what header order means.** Ordering under HPACK is an
-  artifact of the encoder, not the client's own preference, and only the first
-  stream on a connection reports the full shape.
-
-The buffer also lives in the session table, which is not mirrored, so events
-still buffered at a failover are lost. That is telemetry, not enforcement.
-
-## What it does not do
-
-This is a **context-only producer**. It never sends an `authentication` block,
-so the Shield API routes these events to traffic-intelligence storage; they
-never create scored IP documents and never affect an address's reputation. The
-existing authentication path (`REPORT_AUTH_RESULT` in `MIDEYE_SHIELD_COMMON`)
-is untouched and keeps its own per-event sideband.
-
-## Buffering and failure
-
-Events go through the shared event buffer in `MIDEYE_SHIELD_COMMON`
-(`_ENQUEUE_EVENT_DEFERRED`, which buffers and leaves the POST to `_FLUSH_IF_DUE`
-on close), in the iRule's own subtable `MIDEYE_SHIELD_TRAFFIC` so that it and
-the blocked-event buffer cannot evict each other's keys. One sideband
-POST per request would not survive contact with real traffic.
-
-The buffer is bounded three ways, and every bound fails open:
-
-| Bound | Setting | On reaching it |
-|---|---|---|
-| Batch size | `traffic_batch_size` | Flush |
-| Flush interval | `traffic_flush_interval` | Flush from the first close once the oldest event has waited this long; from a request at twice it, if no close has come |
-| Hard cap | `traffic_max_buffer` | Drop the event, count it, warn once per flush |
-
-## Size
-
-Those three bound how *many* events are held, never how large one is — and size
-is the client's to choose, since header names come from the request and every
-byte outside printable ASCII escapes to six. Unbounded, 16 kB of header names
-(inside a default HTTP profile's own limits) inflates one event past 100 kB.
-
-So three more bounds are in bytes:
-
-| Bound | Where | On reaching it |
-|---|---|---|
-| Header block | `traffic_max_headers` (2048) | Stop adding names; the leading order is kept, which is where the fingerprint is |
-| Whole event | `traffic_max_event` (8192) | Drop the event — later requests still report the slim shape, which carries the JA4 |
-| POST body | `max_batch_bytes` (921600) | Take what fits, leave the rest for the next flush. Clears the 1 MB body limit an ingress commonly defaults to |
-
-The buffer is priced by the same numbers: `traffic_max_buffer` events at up to
-`traffic_max_event` bytes each, so the default 5000 reserves at most **40 MB**.
-A subtable's entries all live on one processor, so that is 40 MB on a *single*
-TMM — raising the cap to 100000 asks for up to 800 MB on one TMM. It is
-deliberately not clamped; what a device spends on telemetry is the operator's
-call.
-
-Worst case is not typical. Measured against the real event builder, a Chrome
-request costs 1175 bytes on a connection's first request and 309 on later ones,
-so a 4:1 mix averages **482 bytes** — a 472 kB POST body at the default batch
-size, and about 2.4 MB resident at the cap. The 8 kB ceiling is what an attacker
-choosing their own header names can force, not what ordinary traffic costs.
-`tests/test_event_bounds.tcl` measures the worst case as well as asserting the
-caps.
-
-No failure here can block a request, alter it, or fail a deployment.
-
-## When the batch is sent
-
-The HSSR sideband call is **synchronous**: whichever iRule event flushes waits
-for it. So the flush happens in `CLIENT_CLOSED`, on a connection that has already
-finished, rather than on the request that filled the batch. Every closing
-connection checks — that is what drains the last partial batch when traffic goes
-quiet — and the check is two table lookups that return immediately on an empty
-buffer.
-
-`_FLUSH_IF_DUE` in `MIDEYE_SHIELD_COMMON` is the only definition of *due*; the
-inline path routes through it too, so the two cannot drift apart. Block reporting
-still flushes inline, from an event already deciding the connection's fate.
-
-*Due* is measured from the oldest buffered event, not from the last flush: the
-first close after the interval takes whatever a burst left behind. A clock reset
-by every flush let that tail expire instead — at the default interval, a burst
-of 20 requests followed by silence delivered 1.
-
-`CLIENT_CLOSED` reads nothing connection-scoped. The known TMM defects here are
-an iRule resuming into a flow that is already gone, and the session table
-outlives the flow. `tests/test_deferred_flush.tcl` asserts that against the iRule
-source.
-
-A reachable API answers in tens of milliseconds; an unreachable one costs up to
-the configured **API Timeout** (2500 ms), after which flushing pauses for
-`api_retry_after` seconds. On a busy Virtual Server the cost lands on a finished
-connection. On a quiet one the aged-tail backstop below can land it on a
-request: while the API is down, at most one request per pause waits out the
-timeout. Raising `traffic_batch_size` makes flushes rarer, not shorter.
-
-### The backstops
-
-Deferring fails in two ways — landing too slowly, or not at all — and each has a
-backstop that makes the buffering caller flush inline instead. Both cost what the
-inline path has always cost. On a busy Virtual Server a close reaches the batch
-first, so neither normally fires; neither fires at all while flushing is paused.
-
-| Backstop | Trigger | Why |
-|---|---|---|
-| Backlog | Twice `traffic_batch_size`, or half `traffic_max_buffer`, whichever is lower | Twice, so a deferring caller can pass the batch size and still wait for a close. Half the cap, so raising the cap cannot push the backstop out of reach |
-| Aged tail | The oldest buffered event is twice `traffic_flush_interval` old | The close path takes the buffer at one interval, so an event still waiting at two has no close coming: keep-alives, websockets, one HTTP/2 connection carrying a session |
-
-An event lives `2T + 360` seconds: past the backstop above, and long enough for
-a keep-alive connection to reach the TCP profile's default idle timeout and
-close. An expired event is reported: `_FLUSH_EVENTS` counts the empty slots it skips and
-warns, so silence means no loss rather than unmeasured loss.
-
-## Fingerprints
-
-**JA3** (Salesforce) is `MD5(SSLVersion,Ciphers,Extensions,EllipticCurves,
-ECPointFormats)`. The values are decimal, joined with `-`, GREASE removed,
-original order preserved — JA3 does not sort. It keys on the legacy
-`client_version` field.
-
-**JA4** (FoxIO) is `ja4_a_ja4_b_ja4_c`, where `a` encodes transport, TLS
-version, SNI presence, cipher and extension counts and the ALPN 2-character
-code; `b` is a truncated SHA-256 of the sorted ciphers; and `c` is a truncated
-SHA-256 of the sorted extensions (excluding SNI and ALPN) with the signature
-algorithms in their original order. It takes its version from the
-`supported_versions` extension when present.
-
-The two therefore key on different fields, which is why the same ClientHello
-offered with a TLS 1.0 legacy version moves its JA3 and leaves its JA4 alone.
-GREASE values (RFC 8701) are stripped everywhere they can appear: cipher
-suites, extension types, supported groups, signature algorithms and
-supported versions.
-
-`tests/test_parser_sanity.tcl` pins the JA4 against FoxIO's published vector for
-a known ClientHello, which is what makes it a check of the spec rather than of
-ourselves. No published JA3 exists for that hello, so the JA3 assertion is our
-own recorded output: it catches drift, it cannot tell us the method was read
-right. Both are labelled as such in the test.
-
-### Licensing
-
-The ClientHello parsing is adapted from
-[f5devcentral/f5-ja4](https://github.com/f5devcentral/f5-ja4) and redistributed
-under BSD 3-Clause; the notice is carried in the iRule itself and in
-[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). JA3 is reimplemented from
-Salesforce's published method rather than copied. The JA4+ variants (JA4H,
-JA4S, JA4L and the rest) are under the separate FoxIO License 1.1 and are not
-implemented here.
+- **`ipAddress` is the TCP peer.** Behind a CDN or a proxy, you fingerprint
+  that intermediary. Neither this iRule nor scoring reads `X-Forwarded-For`.
+- **APM answers some requests itself.** Its own URIs (`/my.policy`, the logon
+  pages) raise no `HTTP_REQUEST`, so most of an APM sign-in is not reported as
+  traffic. [Sign-in events](sign-in-events.md) covers the sign-in itself.
+- **HTTP/2 events have no status,** and the header order under HTTP/2 comes
+  from the client's HPACK encoder.
+- **A restart or a failover** loses the events still buffered.
