@@ -16,19 +16,37 @@ only refuse a request.
 
 ## Turning it on for a Virtual Server
 
-1. Attach `MIDEYE_SHIELD_TRAFFIC` to the Virtual Server. The Virtual Server
-   needs an HTTP profile.
-2. In the Application Service, choose **Reconfigure**.
-3. In the Virtual Patching section, select the Virtual Server under *Virtual
-   Servers with Virtual Patching*. The list shows the Virtual Servers that have
-   `MIDEYE_SHIELD_TRAFFIC` attached, from every partition.
-4. Choose **Finished**.
+1. In the Application Service, choose **Reconfigure**, or fill in the form when
+   you deploy.
+2. In the Virtual Patching section, select the Virtual Server under *Virtual
+   Servers with Virtual Patching*. The list shows every Virtual Server with an
+   HTTP profile, from each partition your account can read, grouped by folder.
+   A Virtual Server marked *(TRAFFIC not attached)* does not have
+   `MIDEYE_SHIELD_TRAFFIC` attached yet.
+3. Choose **Finished**.
+4. Attach `MIDEYE_SHIELD_TRAFFIC` to the Virtual Server, if it is not attached
+   yet.
 
-The check runs on every request of a selected Virtual Server, also on a
-connection that the traffic budget shed.
+Virtual patching starts on a Virtual Server when it is selected and has
+`MIDEYE_SHIELD_TRAFFIC` attached. The order does not matter, and no second
+reconfigure is needed. The check runs on every request of the Virtual Server,
+also on a connection that the traffic budget shed.
+
+The line *Virtual Server list* above the list starts with the outcome: how
+many Virtual Servers the list shows and how many have `MIDEYE_SHIELD_TRAFFIC`
+attached, or why the list is short or empty. Open the line to read all of it.
+It names:
+
+- a partition that could not be read, with the error;
+- a read that failed, with the error;
+- no Virtual Server with an HTTP profile.
+
+A Virtual Server selected earlier stays selected when the list no longer
+shows it, for example when your account cannot read its partition.
 
 | Field | Default |
 |-------|---------|
+| *Virtual Server list* | none: it only shows what the list below holds |
 | *Virtual Servers with Virtual Patching* | none selected |
 | *Virtual Patching in Monitor Only* | Yes: matches are counted, no request is refused |
 | *Turn Off Virtual Patching* | No |

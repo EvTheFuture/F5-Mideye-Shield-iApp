@@ -37,13 +37,13 @@ tests hash with it) and `curl` (for `make check-version`). On Windows, Git for
 Windows gives bash, curl and openssl; `make` and `tclsh` come separately.
 
 ```sh
-make test                  # lint, then the Tcl tests and the Python tests
+make test                  # lint, the deploy-code check, then the Tcl and Python tests
 make mutate                # break one behaviour at a time, require a failure
 bash tools/lint-irules.sh  # reject Tcl that TMM cannot run
 tclint iRules/             # formatting (pip install tclint==0.9.0)
 ```
 
-Before you change an iRule, know these three things:
+Before you change an iRule, know these four things:
 
 - **TMM's Tcl is 8.4-era.** It has no `dict`, `lassign`, `{*}`, `try` or
   `puts`. A desktop `tclsh` is 8.6 and runs all of them. So neither the tests
@@ -54,6 +54,26 @@ Before you change an iRule, know these three things:
   that every iRule is created, that each body is under tmsh's limit after real
   substitution, that no placeholder survives, and that answers with quotes or
   backslashes reach their statics intact.
+- **The deploy runs without `exec`, too.** The deploy test and every form
+  block also run in a Tcl safe interpreter (no `exec`, `file`, `open`), as a
+  BIG-IP runs a template for a user without `exec`. `tools/check-deploy-tcl.py`
+  fails any `exec`. It also fails any `catch` in deploy or form code unless the
+  catch uses its error, has `# Not known: ...` directly above it, or only
+  writes output. `tests/known-failures.txt` lists today's failures. Each check
+  fails when a listed line passes: the fix deletes the line. A new line there
+  needs its reason in the PR.
+  A BIG-IP runs this code in Tcl 8.4.6, so the same tool fails the Tcl 8.5+
+  words, forms and `{*}` that `tools/lint-irules.sh` refuses in iRules, and it
+  reads its list from that script. It differs in three ways: `puts` is
+  allowed, `file` is refused, and `exec` stays with the `exec` check.
+- **The tmsh command list is measured.** `tests/tmsh-commands.txt` lists the
+  tmsh commands each BIG-IP interpreter has, as measured on a TMOS 21.1 lab
+  BIG-IP. The dry-run test checks the template's `tmsh::` calls and its fake
+  box's stubs against it. The form test checks the form blocks and its fake
+  box the same way, against the form interpreter's measured list.
+  A new tmsh command needs a lab measurement before it joins the list,
+  because TMOS refuses a whole template that calls a command its interpreter
+  lacks.
 - **Mutation testing guards the tests.** A passing `make test` says nothing
   about assertions that cannot fail. `make mutate` breaks one behaviour at a
   time and requires the suite to notice. It also fails when a mutation's

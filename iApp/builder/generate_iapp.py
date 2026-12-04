@@ -179,6 +179,7 @@ INTERNAL_SUBSTITUTIONS = [
             "# the sensor is the box that saw the request, not the cluster. Guarded,",
             "# because an optional telemetry label must never fail a deployment.",
             "set _device_hostname \"\"",
+            "# Not known: an empty hostname; the warning below says so, and TRAFFIC uses its runtime hostname.",
             "if { [catch {",
             "    set _gs [lindex [tmsh::get_config /sys global-settings] 0]",
             "    set _device_hostname [tmsh::get_field_value $_gs hostname]",
@@ -233,6 +234,7 @@ INTERNAL_SUBSTITUTIONS = [
             "# label must never fail a deployment.",
             'set _platform_version ""',
             'set _platform_build ""',
+            "# Not known: an empty version and build.",
             "catch {",
             "    set _platform_show [tmsh::show /sys version]",
             "    regexp -line {^[[:space:]]*Version[[:space:]]+([0-9.]+)[[:space:]]*$} $_platform_show -> _platform_version",
@@ -256,9 +258,11 @@ INTERNAL_SUBSTITUTIONS = [
             "# default, none. Read at each configuration, so a module provisioned",
             "# later shows after the next reconfigure. Guarded like the version.",
             "set _platform_modules [list]",
+            "# Not known: an empty module list.",
             "catch {",
             "    foreach _platform_obj [tmsh::get_config /sys provision] {",
             "        set _platform_level none",
+            "        # Not known: the level stays none, so the module is left out of the label.",
             "        catch { set _platform_level [tmsh::get_field_value $_platform_obj level] }",
             "        set _platform_name [tmsh::get_name $_platform_obj]",
             '        if { $_platform_level ne "none" && [regexp {^[a-z]+$} $_platform_name] } {',
@@ -272,8 +276,7 @@ INTERNAL_SUBSTITUTIONS = [
 ]
 
 
-# Character codes (backslash, quote, $, [, ], {, }) that _escape_answer and
-# _unescape_answer escape; one list so the two procs stay inverse.
+# Character codes (backslash, quote, $, [, ], {, }) that _escape_answer escapes.
 ESCAPED_CHAR_CODES = "92 34 36 91 93 123 125"
 
 
@@ -734,41 +737,160 @@ def cross_check(statics, setting_entries, strict):
         )
 
 
-# The implementation runs in the app's folder: list from / and recursively, then return.
-# A config read that fails leaves $found empty, so the screen and the deploy go on.
-# Lists, in $found, the Virtual Servers whose rules hold a rule ending in each of $names.
-# It runs in the APL block of the question. A refused return to the folder must not stop the screen.
-def vs_with_rules_tcl():
-    return [line.replace("RESTORE", "catch { tmsh::cd $vwr_pwd }") for line in _VS_WITH_RULES_TCL]
+# tmsh names an object from the folder it reads: inside it relative, from / without the leading slash.
+def _vs_full_tcl(var):
+    return (f'if {{ [string index ${var} 0] ne "/" }} '
+            f'{{ if {{ $vr_f eq "/" }} {{ set {var} /${var} }} else {{ set {var} $vr_f/${var} }} }}')
 
 
-_VS_WITH_RULES_TCL = [
-    "set found [list]",
-    "set objs [list]",
+# The error text for the status line: one line, at most 200 characters, no closing full stop.
+def _vs_clean_tcl(var):
+    return (f'set {var} [string trimright [string range [string trim '
+            f'[string map [list "\\t" " " "\\r" " " "\\n" " "] ${var}]] 0 199] ". "]')
+
+
+# The read both form blocks of the Virtual Server list run. Each partition is read in its own catch,
+# so one the user cannot read leaves the others listed and names its error. Leaves vr_listed
+# (full path -> 1 with MIDEYE_SHIELD_TRAFFIC, 0 without), vr_notread, vr_err and vr_read.
+# The blocks may share one interpreter: every variable is set afresh.
+def vs_read_tcl():
+    full = _vs_full_tcl("vr_n")
+    return [
+        'set vr_start ""',
+        "# Not known: without the starting folder the Tcl stays in the folder it read last.",
+        "catch { set vr_start [tmsh::pwd] }",
+        "array unset vr_listed",
+        "array set vr_listed {}",
+        "set vr_notread [list]",
+        'set vr_err ""',
+        "set vr_read 0",
+        "set vr_folders [list]",
+        "# Not known: without the partition list everything is read from /.",
+        "catch { foreach vr_o [tmsh::get_config /auth partition] { lappend vr_folders /[tmsh::get_name $vr_o] } }",
+        "if { [llength $vr_folders] == 0 } { set vr_folders [list /] }",
+        "set vr_http [list]",
+        "set vr_vs [list]",
+        "foreach vr_f $vr_folders {",
+        "    set vr_fh [list]",
+        "    set vr_fv [list]",
+        "    if { [catch {",
+        "        tmsh::cd $vr_f",
+        "        foreach vr_o [tmsh::get_config /ltm profile http recursive] {",
+        "            set vr_n [tmsh::get_name $vr_o]",
+        "            " + full,
+        "            lappend vr_fh $vr_n",
+        "        }",
+        "        foreach vr_o [tmsh::get_config /ltm virtual recursive] {",
+        "            set vr_n [tmsh::get_name $vr_o]",
+        "            " + full,
+        "            set vr_m $vr_n",
+        "            set vr_d [string range $vr_m 0 [string last / $vr_m]]",
+        "            set vr_rules [list]",
+        "            # Not known: a Virtual Server without a rules field has no iRule attached.",
+        "            catch { set vr_rules [tmsh::get_field_value $vr_o rules] }",
+        "            set vr_profs [list]",
+        "            # Not known: a Virtual Server whose profiles cannot be read is listed only with the iRule.",
+        "            catch {",
+        "                foreach vr_p [tmsh::get_field_value $vr_o profiles] {",
+        "                    set vr_n [lindex $vr_p 1]",
+        "                    # Not measured: a profile in the folder of the Virtual Server may be named from that folder.",
+        '                    if { [string index $vr_n 0] ne "/" } { lappend vr_profs $vr_d$vr_n }',
+        "                    " + full,
+        "                    lappend vr_profs $vr_n",
+        "                }",
+        "            }",
+        "            lappend vr_fv [list $vr_m $vr_rules $vr_profs]",
+        "        }",
+        "    } vr_e] } {",
+        "        lappend vr_notread $vr_f",
+        '        if { $vr_err eq "" } { set vr_err $vr_e }',
+        "    } else {",
+        "        incr vr_read",
+        "        foreach vr_o $vr_fh { lappend vr_http $vr_o }",
+        "        foreach vr_o $vr_fv { lappend vr_vs $vr_o }",
+        "    }",
+        "}",
+        'if { $vr_start ne "" } {',
+        "    # Not known: a refused return leaves the Tcl in the folder it read last.",
+        "    catch { tmsh::cd $vr_start }",
+        "}",
+        "foreach vr_v $vr_vs {",
+        "    set vr_n [lindex $vr_v 0]",
+        "    # One service of this template per device: a helper in an application folder is its own.",
+        f"    if {{ [string match *.app/{HSSR_HELPER_VS_NAME} $vr_n] }} {{ continue }}",
+        "    set vr_t 0",
+        "    foreach vr_o [lindex $vr_v 1] {",
+        '        if { [string match */MIDEYE_SHIELD_TRAFFIC $vr_o] || $vr_o eq "MIDEYE_SHIELD_TRAFFIC" } { set vr_t 1 }',
+        "    }",
+        "    set vr_h 0",
+        "    foreach vr_o [lindex $vr_v 2] {",
+        "        if { [lsearch -exact $vr_http $vr_o] >= 0 } { set vr_h 1 }",
+        "    }",
+        "    if { $vr_t || $vr_h } { set vr_listed($vr_n) $vr_t }",
+        "}",
+        _vs_clean_tcl("vr_err"),
+    ]
+
+
+# A status line needs the Virtual Server list it reports on, in the same section.
+def _require_vs_list(sid, entries):
+    if not any(e["type"] == "vs_multichoice" for e in entries):
+        sys.stderr.write(f"ERROR: section '{sid}' has a vs_status field but no vs_multichoice field.\n")
+        sys.exit(2)
+
+
+# The form's Tcl for the earlier version's Username Salt. It runs as the GUI's user, who may hold
+# a role limited to /Common: the reads start from / and the form returns to its folder.
+# Regexp braces and quotes are \x7b \x7d \x22: how APL treats a backslash brace is not measured.
+_EARLIER_SALT_TCL = [
+    "set pwd [tmsh::pwd]",
+    'set offer "None\\t-"',
+    "set folders [list]",
+    "set listed 0",
+    "# Not known: the folder listing failed, so no earlier salt is offered.",
     "catch {",
-    "    set vwr_pwd [tmsh::pwd]",
     "    tmsh::cd /",
-    "    set vwr_moved 1",
-    "    set objs [tmsh::get_config /ltm virtual recursive]",
-    "}",
-    "if { [info exists vwr_moved] } { RESTORE }",
-    "foreach obj $objs {",
-    "    set attached [list]",
-    "    catch { set attached [tmsh::get_field_value $obj rules] }",
-    "    set all 1",
-    "    foreach name $names {",
-    "        set hit 0",
-    "        foreach rule $attached {",
-    "            if { [string match */$name $rule] } { set hit 1 }",
+    "    foreach f [tmsh::get_config sys folder recursive] {",
+    '        set svc ""',
+    "        # Not known: a folder whose service cannot be read is not counted.",
+    "        catch { set svc [tmsh::get_field_value $f app-service] }",
+    '        if { $svc eq "" || $svc eq "none" } { continue }',
+    '        set tmpl ""',
+    "        # Not known: a service whose template cannot be read is not counted.",
+    "        catch { set tmpl [tmsh::get_field_value [lindex [tmsh::get_config sys application service $svc] 0] template] }",
+    "        set t [string trimleft $tmpl /]",
+    '        if { $t eq "MIDEYE_SHIELD" || $t eq "Common/MIDEYE_SHIELD" } {',
+    '            lappend folders [list "/[tmsh::get_name $f]" $svc]',
     "        }",
-    "        if { !$hit } { set all 0 }",
     "    }",
-    "    if { $all } {",
-    "        set vs [tmsh::get_name $obj]",
-    '        if { [string index $vs 0] ne "/" } { set vs /$vs }',
-    "        lappend found $vs",
+    "    set listed 1",
+    "}",
+    "if { $listed && [llength $folders] == 1 } {",
+    "    set folder [lindex $folders 0 0]",
+    "    set svc [lindex $folders 0 1]",
+    '    set salt ""',
+    '    set answer ""',
+    "    set store_missing 0",
+    "    # Not known: the iRule, the service or the store cannot be read, so no salt is offered.",
+    "    catch {",
+    "        set rule [tmsh::get_config ltm rule $folder/MIDEYE_SHIELD_COMMON]",
+    r"        regexp {static::MIDEYE_SHIELD_username_salt\s+\x22([^\x22]*)\x22} $rule -> salt",
+    "        set vars [tmsh::get_field_value [lindex [tmsh::get_config sys application service $svc] 0] variables]",
+    r"        if { [regexp {hash__username_salt\s*\x7b([^\x7d]*)\x7d} $vars -> inner] } {",
+    r"            regexp {value\s+(\S+)} $inner -> answer",
+    "        }",
+    "        set store /[lindex [split $folder /] 1]/MIDEYE_SHIELD_USERNAME_SALT",
+    "        if { [catch { tmsh::get_config ltm data-group internal $store } err] } {",
+    '            if { [string match "*01020036*was not found*" $err] } { set store_missing 1 }',
+    "        }",
+    "    }",
+    r'    if { $store_missing && ($answer eq "" || $answer eq "none" || $answer eq "\x22\x22") && [regexp {^[A-Za-z0-9]{32}$} $salt] } {',
+    '        set offer "Keep it\\t$salt"',
     "    }",
     "}",
+    "# Not known: a refused return leaves the form in the folder it is in.",
+    "catch { tmsh::cd $pwd }",
+    "return $offer",
 ]
 
 
@@ -782,6 +904,7 @@ def build_presentation(setting_entries, meta):
     #               }"
     #   message -> "message field" (used here for read-only version/build date)
     #   vs_multichoice -> "multichoice field" with tcl choices and no default (the Virtual Server list)
+    #   vs_status -> "choice field" whose one tcl option says what that list holds or why it is short
     # Reference for the choice syntax:
     #   https://clouddocs.f5.com/api/iapps/choice.html
     #
@@ -833,6 +956,11 @@ def build_presentation(setting_entries, meta):
                 elem_lines = _render_ssl_profile_choice(entry)
             elif etype == "vs_multichoice":
                 elem_lines = _render_vs_multichoice(entry)
+            elif etype == "earlier_salt_choice":
+                elem_lines = _render_earlier_salt_choice(entry)
+            elif etype == "vs_status":
+                _require_vs_list(sid, section_map[sid])
+                elem_lines = _render_vs_status(entry)
             elif etype == "string":
                 elem_lines = [_render_string(entry)]
             elif etype == "password":
@@ -941,12 +1069,71 @@ def _render_ssl_profile_choice(entry):
 
 
 def _render_vs_multichoice(entry):
-    # A multichoice listing the Virtual Servers with MIDEYE_SHIELD_TRAFFIC attached.
-    # It has no default: the screen starts with nothing ticked.
+    # Every Virtual Server with an HTTP profile or with MIDEYE_SHIELD_TRAFFIC, marked when the iRule
+    # is missing. No default: a new install starts with nothing ticked, and on a reconfigure the GUI
+    # ticks what was saved, also a value the list no longer offers. The GUI groups the options under
+    # the label text before its last slash, so the note holds no slash.
     lines = [f'    multichoice {entry["field_id"]} display "{entry["display"]}" tcl {{']
-    lines.append("        set names {MIDEYE_SHIELD_TRAFFIC}")
-    lines.extend("        " + line for line in vs_with_rules_tcl())
-    lines.append('        return [join $found "\\n"]')
+    lines.extend("        " + line for line in vs_read_tcl())
+    lines.extend("        " + line for line in [
+        "set vr_lines [list]",
+        "foreach vr_n [lsort [array names vr_listed]] {",
+        "    if { $vr_listed($vr_n) } {",
+        "        lappend vr_lines $vr_n",
+        "    } else {",
+        '        lappend vr_lines "$vr_n (TRAFFIC not attached)\\t$vr_n"',
+        "    }",
+        "}",
+        'return [join $vr_lines "\\n"]',
+    ])
+    lines.append("    }")
+
+    return lines
+
+
+def _render_vs_status(entry):
+    # One option: the outcome first, as the closed list shows about 65 characters, then a code.
+    lines = [f'    choice {entry["field_id"]} display "{entry["display"]}" tcl {{']
+    lines.extend("        " + line for line in vs_read_tcl())
+    lines.extend("        " + line for line in [
+        "set vr_all [array names vr_listed]",
+        "set vr_with 0",
+        "foreach vr_n $vr_all { incr vr_with $vr_listed($vr_n) }",
+        "set vr_say [list]",
+        "set vr_code [list]",
+        "if { $vr_read == 0 } {",
+        '    lappend vr_say "Read failed; selected Virtual Servers stay selected: $vr_err."',
+        "    lappend vr_code read_failed",
+        "} else {",
+        "    if { [llength $vr_notread] } {",
+        '        lappend vr_say "Not read: [join $vr_notread {, }]."',
+        "        lappend vr_code partial",
+        "    }",
+        "    if { [llength $vr_all] == 0 } {",
+        '        lappend vr_say "No Virtual Server with an HTTP profile found."',
+        "        lappend vr_code none",
+        "    } elseif { $vr_with == 0 } {",
+        '        lappend vr_say "None has MIDEYE_SHIELD_TRAFFIC attached ([llength $vr_all] listed). Virtual patching starts on a selected Virtual Server once MIDEYE_SHIELD_TRAFFIC is attached to it."',
+        "        lappend vr_code no_traffic",
+        "    } else {",
+        '        lappend vr_say "[llength $vr_all] listed, $vr_with with MIDEYE_SHIELD_TRAFFIC attached."',
+        "        lappend vr_code ok",
+        "    }",
+        '    if { [llength $vr_notread] } { lappend vr_say "Error: $vr_err." }',
+        "}",
+        'return "[join $vr_say { }]\\t[join $vr_code +]"',
+    ])
+    lines.append("    }")
+
+    return lines
+
+
+def _render_earlier_salt_choice(entry):
+    # A choice with one item, "Keep it<TAB><salt>" or "None<TAB>-" (never an empty value).
+    # The GUI runs the Tcl each time it shows the form and submits the item's value.
+    # A REST or tmsh reconfigure runs no form.
+    lines = [f'    choice {entry["field_id"]} display "{entry["display"]}" tcl {{']
+    lines.extend("        " + line for line in _EARLIER_SALT_TCL)
     lines.append("    }")
 
     return lines
@@ -1141,16 +1328,7 @@ def build_internal_setup_code(version):
         "proc _answer_or_default { name default } { return $default }",
         "proc _vs_with_rules { names } { return {} }",
         "proc _answer_or_filter_attached { name } { return {} }",
-        "",
-        "# The inverse, for reading an answer back out of a deployed iRule.",
-        "proc _unescape_answer { value } {",
-        "    set bs [format %c 92]",
-        "    set map [list]",
-        "    foreach code {" + ESCAPED_CHAR_CODES + "} {",
-        "        lappend map $bs[format %c $code] [format %c $code]",
-        "    }",
-        "    return [string map $map $value]",
-        "}",
+        "proc _unescape_answer { value } { return $value }",
         "",
     ]
 

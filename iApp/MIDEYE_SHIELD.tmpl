@@ -1,6 +1,6 @@
 #TMSH-VERSION: 17.1.0
-# IAPP_VERSION: 1.0.6
-# IAPP_BUILD_DATE: 2026-12-02 11:34
+# IAPP_VERSION: 1.0.7
+# IAPP_BUILD_DATE: 2026-12-04 10:44
 
 cli admin-partitions {
     update-partition Common
@@ -22,8 +22,12 @@ sys application template /Common/MIDEYE_SHIELD {
                 report client fingerprints and to check HTTP requests against the
                 virtual-patching rule set. MIDEYE_SHIELD_FILTER and
                 MIDEYE_SHIELD_VPATCH are libraries: attach neither. Virtual
-                patching checks only the Virtual Servers ticked in Virtual Servers
-                with Virtual Patching, and those need MIDEYE_SHIELD_TRAFFIC attached.
+                patching checks the Virtual Servers selected in Virtual Servers
+                with Virtual Patching that have MIDEYE_SHIELD_TRAFFIC attached. The
+                list shows every Virtual Server with an HTTP profile. Select and
+                attach in either order: one marked as not attached starts when you
+                attach the iRule, with no second reconfigure. The line above the
+                list says why it is short or empty.
                 By default it counts matches and refuses none (Virtual Patching in
                 Monitor Only). With Monitor Only set to No, a request that matches a
                 Block rule is refused with a 403. Turning off traffic reporting does
@@ -172,7 +176,9 @@ sys application template /Common/MIDEYE_SHIELD {
 #
 # The WHITELIST and BLACKLIST data groups are
 #   (a) auto-created with sensible defaults on first deploy,
-#   (b) freely editable by the administrator afterwards (tmsh / GUI), and
+#   (b) freely editable by the administrator afterwards (tmsh / GUI); a new
+#       install's default WHITELIST records stay owned by the service (F5
+#       ID983021): removing one needs Strict Updates off, or a config load, and
 #   (c) NEVER modified or deleted by the iApp on reconfigure or upgrade.
 #
 # The groups are created in the partition the application service is deployed
@@ -201,98 +207,50 @@ if { $partition eq "" } {
 # each time either is deployed. Refuse it, naming the other service.
 # ---------------------------------------------------------------------------
 
-# The value of the entry's own "template" property, or "" when it has none.
-# text holds the listing and start is the index just after the entry's opening
-# brace. Properties come in alphabetical order, so lists and tables, which hold
-# administrators' values, come before the template: only the entry's top level
-# counts. A character scan keeps the depth; it runs once per deploy. Braces,
-# quotes and backslashes are compared by character code because tmsh counts
-# every literal brace and needs an even number of quotes on each line.
+# Kept so an import over an older build is not refused: mcpd will not delete a proc it defined.
 proc _MIDEYE_SHIELD_entry_template { text start } {
-    set depth 0
-    set quoted 0
-    set len [string length $text]
-    for { set i $start } { $i < $len } { incr i } {
-        set ch [string index $text $i]
-        scan $ch %c code
-        if { $quoted } {
-            if { $code == 92 } {
-                incr i
-            } elseif { $code == 34 } {
-                set quoted 0
-            }
-        } elseif { $code == 34 } {
-            set quoted 1
-        } elseif { $code == 123 } {
-            incr depth
-        } elseif { $code == 125 } {
-            if { $depth == 0 } {
-                break
-            }
-            incr depth -1
-        } elseif { $depth == 0 && $ch eq "t" && ($i == $start || [string is space [string index $text [expr { $i - 1 }]]]) } {
-            if { [regexp {^template\s+(\S+)} [string range $text $i [expr { $i + 300 }]] -> tmpl] } {
-                return $tmpl
-            }
-        }
-    }
     return ""
 }
 
-# Parse the one-line or multi-line listing of Application Services into a list
-# of {name template} pairs, names as /partition/folder/name and templates with
-# any leading slash dropped. Raises an error when non-empty text holds no service.
+# Kept so an import over an older build is not refused: mcpd will not delete a proc it defined.
 proc _MIDEYE_SHIELD_parse_services { out } {
-    set out [string trim $out]
-    if { $out eq "" } {
-        return [list]
-    }
-    set starts [regexp -all -inline -indices {(?:^|\n)\s*sys application service\s+(\S+)\s*\x7b} $out]
-    # The regular expression spells its opening brace as a hex escape: tmsh counts a literal one.
-    if { [llength $starts] == 0 } {
-        error "no Application Service in the listing"
-    }
-    set found [list]
-    set n [llength $starts]
-    for { set k 0 } { $k < $n } { incr k 2 } {
-        set whole [lindex $starts $k]
-        set grp [lindex $starts [expr { $k + 1 }]]
-        set name [string range $out [lindex $grp 0] [lindex $grp 1]]
-        # A service listed without its partition is in /Common.
-        if { [string index $name 0] ne "/" } {
-            if { [string first / $name] < 0 } { set name Common/$name }
-            set name /$name
-        }
-        set tmpl [_MIDEYE_SHIELD_entry_template $out [expr { [lindex $whole 1] + 1 }]]
-        if { $tmpl ne "" } {
-            lappend found [list $name [string trimleft $tmpl /]]
-        }
-    }
-    return $found
+    return {}
 }
 
-# Return the other Application Services of this template as full names, or
-# raise an error when the listing cannot be read. A service lives in its own app
-# folder, so the one being deployed is the one whose folder is folder (tmsh::pwd)
-# or whose name is folder/app (tmsh::app_name). Runs via exec tmsh, outside the
-# iApp transaction; "cd /" and "recursive" list every partition and folder.
+# Return the other Application Services of this template as full names. A
+# service lives in its own app folder, so the one being deployed is the one
+# whose folder is folder (tmsh::pwd) or whose name is folder/app
+# (tmsh::app_name). The listing runs from / and returns to folder, where the
+# services are read. It raises an error when it cannot change folder, list the
+# folders or read a service.
 proc _MIDEYE_SHIELD_other_services { folder app } {
-    set out [exec tmsh -q -c "cd /; list sys application service recursive one-line"]
+    tmsh::cd /
+    set found [list]
+    set failed [catch {
+        foreach f [tmsh::get_config sys folder recursive] {
+            # Not known: a folder whose app-service cannot be read holds no service of ours.
+            if { [catch { set svc [tmsh::get_field_value $f app-service] }] || $svc eq "" || $svc eq "none" } {
+                continue
+            }
+            if { "/[tmsh::get_name $f]" eq $folder || ($app ne "" && $svc eq "$folder/$app") } {
+                continue
+            }
+            lappend found $svc
+        }
+    } _err]
+    if { [catch { tmsh::cd $folder } _back] } {
+        error "Mideye Shield: could not return to $folder ($_back)"
+    }
+    if { $failed } {
+        error $_err
+    }
+    # From /, a deploy finds no service (01020036, measured on TMOS 21.1); the GUI does.
     set others [list]
-    foreach svc [_MIDEYE_SHIELD_parse_services $out] {
-        set name [lindex $svc 0]
-        set tmpl [lindex $svc 1]
-        if { $tmpl ne "MIDEYE_SHIELD" && $tmpl ne "Common/MIDEYE_SHIELD" } {
-            continue
+    foreach svc $found {
+        set tmpl [tmsh::get_field_value [lindex [tmsh::get_config sys application service $svc] 0] template]
+        if { [string trimleft $tmpl /] eq "MIDEYE_SHIELD" || [string trimleft $tmpl /] eq "Common/MIDEYE_SHIELD" } {
+            lappend others $svc
         }
-        set at [string last / $name]
-        if { [string range $name 0 [expr { $at - 1 }]] eq $folder } {
-            continue
-        }
-        if { $app ne "" && $name eq "$folder/$app" } {
-            continue
-        }
-        lappend others $name
     }
     return $others
 }
@@ -300,11 +258,15 @@ proc _MIDEYE_SHIELD_other_services { folder app } {
 # The service being deployed: its app folder is tmsh::pwd.
 set _folder [tmsh::pwd]
 set _app ""
+# Not known: _app stays empty, and the app folder alone finds the service.
 catch { set _app $tmsh::app_name }
 
 # Not known means go on: a listing that fails or cannot be read must not block
 # the deploy; the administrator sees a warning in the deploy output.
 if { [catch { set _others [_MIDEYE_SHIELD_other_services $_folder $_app] } _err] } {
+    if { [string match "Mideye Shield: could not return to*" $_err] } {
+        error $_err
+    }
     puts "Mideye Shield: could not check for another Application Service of this template ($_err). The deploy continues."
     set _others [list]
 }
@@ -312,33 +274,35 @@ if { [llength $_others] > 0 } {
     error "Another Application Service of this template is already deployed on this BIG-IP: [join $_others {, }]. Settings are shared by the whole device, so one Application Service of this template per BIG-IP is supported. Remove or reconfigure the other Application Service first."
 }
 
-# Helper: return 1 if the given internal data group is missing, else 0.
-# Runs via exec tmsh (outside the iApp transaction) and treats any error or
-# empty output as missing.
+# Helper: return 1 if the given internal data group does not exist, else 0.
+# Another read failure stops the deploy: a create would fail on a group that
+# exists but cannot be read.
 proc _MIDEYE_SHIELD_dg_missing { dg_path } {
-    if { [catch { set _out [exec tmsh list ltm data-group internal $dg_path] } _err] } {
-        # tmsh exited non-zero (object not found) - treat as missing.
-        return 1
-    }
+    if { [catch { tmsh::get_config ltm data-group internal $dg_path } _err] } {
+        if { [string match "*01020036*was not found*" $_err] } {
+            return 1
+        }
 
-    if { [string trim $_out] eq "" } {
-        # No output - treat as missing.
-        return 1
+        error "Mideye Shield: could not read the data group $dg_path ($_err). The deploy stops."
     }
 
     return 0
 }
 
-# WHITELIST: create with the RFC1918 ranges ONLY if absent. Created by a
-# separate tmsh -a process, outside the iApp transaction, so the group is
-# unowned, admin-editable and never swept. Existing groups are left alone.
+# WHITELIST: create with the RFC1918 ranges ONLY if absent. Existing groups
+# are left alone.
+set _dg_existed 0
 if { [_MIDEYE_SHIELD_dg_missing /$partition/MIDEYE_SHIELD_WHITELIST] } {
-    exec tmsh -a create ltm data-group internal /$partition/MIDEYE_SHIELD_WHITELIST type ip records add \{ 10.0.0.0/8 \{ \} 172.16.0.0/12 \{ \} 192.168.0.0/16 \{ \} \}
+    tmsh::create "ltm data-group internal /$partition/MIDEYE_SHIELD_WHITELIST type ip app-service none records add \{ 10.0.0.0/8 \{ \} 172.16.0.0/12 \{ \} 192.168.0.0/16 \{ \} \}"
+} else {
+    set _dg_existed 1
 }
 
-# BLACKLIST: create empty ONLY if absent, same out-of-transaction method.
+# BLACKLIST: create empty ONLY if absent.
 if { [_MIDEYE_SHIELD_dg_missing /$partition/MIDEYE_SHIELD_BLACKLIST] } {
-    exec tmsh -a create ltm data-group internal /$partition/MIDEYE_SHIELD_BLACKLIST type ip
+    tmsh::create "ltm data-group internal /$partition/MIDEYE_SHIELD_BLACKLIST type ip app-service none"
+} else {
+    set _dg_existed 1
 }
 
 # ---------------------------------------------------------------------------
@@ -347,7 +311,7 @@ if { [_MIDEYE_SHIELD_dg_missing /$partition/MIDEYE_SHIELD_BLACKLIST] } {
 # Compute the values of internal placeholder substitutions (e.g. partition
 # name from tmsh::pwd) before the substitution map is built. Each TCL
 # variable defined here is referenced by an entry in _SUBST_MAP below.
-# Also defines _escape_answer / _unescape_answer, used from here on.
+# Also defines _escape_answer, used from here on.
 # ---------------------------------------------------------------------------
 # Every answer from the form lands in a double-quoted TCL string inside
 # an iRule body. Escape what would end that string or be evaluated in it,
@@ -365,16 +329,7 @@ proc _escape_answer { value } {
 proc _answer_or_default { name default } { return $default }
 proc _vs_with_rules { names } { return {} }
 proc _answer_or_filter_attached { name } { return {} }
-
-# The inverse, for reading an answer back out of a deployed iRule.
-proc _unescape_answer { value } {
-    set bs [format %c 92]
-    set map [list]
-    foreach code {92 34 36 91 93 123 125} {
-        lappend map $bs[format %c $code] [format %c $code]
-    }
-    return [string map $map $value]
-}
+proc _unescape_answer { value } { return $value }
 
 # Resolve the FULL iApp app-folder path so that fully-qualified
 # iRule call statements inside the deployed iRules can find the
@@ -432,6 +387,7 @@ if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_irule] } {
 # the sensor is the box that saw the request, not the cluster. Guarded,
 # because an optional telemetry label must never fail a deployment.
 set _device_hostname ""
+# Not known: an empty hostname; the warning below says so, and TRAFFIC uses its runtime hostname.
 if { [catch {
     set _gs [lindex [tmsh::get_config /sys global-settings] 0]
     set _device_hostname [tmsh::get_field_value $_gs hostname]
@@ -464,13 +420,14 @@ if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_helper_vs] } {
 # The template version this deployment runs. Stamped by the generator
 # (the build replaces the token below), so it needs no tmsh lookup and
 # cannot disagree with the version the form shows.
-set _iapp_version "1.0.6"
+set _iapp_version "1.0.7"
 
 # The TMOS version and build for the User-Agent, point release
 # included: TMM's own report may leave that out. Guarded, because a
 # label must never fail a deployment.
 set _platform_version ""
 set _platform_build ""
+# Not known: an empty version and build.
 catch {
     set _platform_show [tmsh::show /sys version]
     regexp -line {^[[:space:]]*Version[[:space:]]+([0-9.]+)[[:space:]]*$} $_platform_show -> _platform_version
@@ -484,9 +441,11 @@ catch {
 # default, none. Read at each configuration, so a module provisioned
 # later shows after the next reconfigure. Guarded like the version.
 set _platform_modules [list]
+# Not known: an empty module list.
 catch {
     foreach _platform_obj [tmsh::get_config /sys provision] {
         set _platform_level none
+        # Not known: the level stays none, so the module is left out of the label.
         catch { set _platform_level [tmsh::get_field_value $_platform_obj level] }
         set _platform_name [tmsh::get_name $_platform_obj]
         if { $_platform_level ne "none" && [regexp {^[a-z]+$} $_platform_name] } {
@@ -500,45 +459,64 @@ set _platform_modules [lsort -unique $_platform_modules]
 # ---------------------------------------------------------------------------
 # Username salt
 #
-# Generate a random salt if the administrator did not supply one. The salt
-# is read back from the running config on re-deploy so the value persists.
+# The form's salt wins. Otherwise the salt lives in an internal data group,
+# which survives a reconfigure and is read with tmsh::get_config. Without a
+# store, the earlier version's salt (the form offers it in the GUI) is kept.
+# A deploy with none of them makes a new salt and stores it.
 # ---------------------------------------------------------------------------
 if { $::hash__username_salt eq "" } {
-    # Pull existing salt from the current iRule (if any) to avoid regenerating
-    # on every re-deploy, which would invalidate all previously hashed users.
-    set _existing_salt ""
+    set _salt_store /$partition/MIDEYE_SHIELD_USERNAME_SALT
+    set _store_found 1
+    set _salt ""
 
-    catch {
-        # tmsh::get_config cannot see the application's own objects here: a
-        # reconfigure recreates them in the transaction this script runs in,
-        # so it finds no rule and the salt changed on every reconfigure. A
-        # separate tmsh process sees the saved config, as the data group
-        # checks above do.
-        set _existing_rule [exec tmsh list ltm rule [tmsh::pwd]/MIDEYE_SHIELD_COMMON]
+    # Absent on a service reconfigured over REST or tmsh: that is no earlier salt.
+    set _earlier ""
+    if { [info exists ::hash__earlier_salt] } {
+        set _earlier $::hash__earlier_salt
+    }
+    set _kept 0
 
-        # The salt is the last thing on its line, so a greedy match to the
-        # final quote needs no view of how the value itself is escaped.
-        regexp -line {^\s*set static::MIDEYE_SHIELD_username_salt\s+"(.*)"\s*$} $_existing_rule -> _existing_salt
-
-        # What the iRule holds is escaped for its double-quoted string. Undo
-        # that, or _escape_answer escapes it again on the way back in and the
-        # salt silently changes, invalidating every username hashed under it.
-        set _existing_salt [_unescape_answer $_existing_salt]
+    if { [catch { set _store [lindex [tmsh::get_config ltm data-group internal $_salt_store] 0] } _err] } {
+        if { [string match "*01020036*was not found*" $_err] } {
+            set _store_found 0
+        } else {
+            error "Mideye Shield: could not read the Username Salt in $_salt_store ($_err). The deploy stops, so that it does not replace the salt."
+        }
     }
 
-    if { $_existing_salt ne "" } {
-        set ::hash__username_salt $_existing_salt
-    } else {
-        # Generate a fresh 32-character random salt
-        set _chars "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        set _salt ""
-
-        for { set _i 0 } { $_i < 32 } { incr _i } {
-            append _salt [string index $_chars [expr { int(rand() * [string length $_chars]) }]]
+    if { $_store_found } {
+        if { [catch { set _store_records [tmsh::get_field_value $_store records] } _err] } {
+            error "Mideye Shield: could not read the Username Salt in $_salt_store ($_err). The deploy stops, so that it does not replace the salt."
         }
 
-        set ::hash__username_salt $_salt
+        if { ![regexp {salt \x7b\s*data ([A-Za-z0-9]+)\s} $_store_records -> _salt] } {
+            error "Mideye Shield: could not read the Username Salt: $_salt_store holds no salt record. The deploy stops, so that it does not replace the salt."
+        }
+
+        # The deploy's end removes a data group it did not write.
+        tmsh::modify "ltm data-group internal $_salt_store records replace-all-with \{ salt \{ data $_salt \} \}"
+    } else {
+        if { [regexp {^[A-Za-z0-9]{32}$} $_earlier] } {
+            set _salt $_earlier
+            set _kept 1
+        } else {
+            set _chars "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+            for { set _i 0 } { $_i < 32 } { incr _i } {
+                append _salt [string index $_chars [expr { int(rand() * [string length $_chars]) }]]
+            }
+        }
+
+        tmsh::create "ltm data-group internal $_salt_store type string records add \{ salt \{ data $_salt \} \}"
+
+        if { $_kept } {
+            puts "Mideye Shield: kept the Username Salt of the earlier version."
+        } elseif { $_dg_existed } {
+            puts "Mideye Shield: a new Username Salt was made. Username hashes made before this deploy do not match the new ones."
+        }
     }
+
+    set ::hash__username_salt $_salt
 }
 
 # ---------------------------------------------------------------------------
@@ -606,7 +584,7 @@ set _BODY_MIDEYE_SHIELD_APM {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_APM
 # Version : 0.9.13
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Magnus Sandin, Valitron AB
 # Date    : 2026-11-30
 #
@@ -716,7 +694,7 @@ set _BODY_MIDEYE_SHIELD_CERT_CHECK {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_CERT_CHECK
 # Version : 0.1.2
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Mideye
 # Date    : 2026-11-26
 #
@@ -799,7 +777,7 @@ set _BODY_MIDEYE_SHIELD_COMMON {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_COMMON
 # Version : 0.9.39
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Magnus Sandin, Valitron AB
 # Date    : 2026-11-26
 #
@@ -2196,7 +2174,7 @@ set _BODY_MIDEYE_SHIELD_CONNECTION {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_CONNECTION
 # Version : 0.9.7
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Magnus Sandin, Valitron AB
 # Date    : 2026-10-26
 #
@@ -2253,7 +2231,7 @@ set _BODY_MIDEYE_SHIELD_FILTER {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_FILTER
 # Version : 0.2.7
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Mideye
 # Date    : 2026-11-27
 #
@@ -3072,7 +3050,7 @@ set _BODY_MIDEYE_SHIELD_TRAFFIC {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_TRAFFIC
 # Version : 0.3.16
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Mideye
 # Date    : 2026-11-30
 #
@@ -4291,7 +4269,7 @@ set _BODY_MIDEYE_SHIELD_VPATCH {
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_VPATCH
 # Version : 0.1.6
-# iApp Version : 1.0.6
+# iApp Version : 1.0.7
 # Author  : Mideye
 # Date    : 2026-10-27
 #
@@ -7098,8 +7076,8 @@ if { $::hssr__mode eq "install" } {
             presentation {
 
 section about {
-    message version "1.0.6"
-    message build_date "2026-12-02 11:34"
+    message version "1.0.7"
+    message build_date "2026-12-04 10:44"
 }
 section log {
     choice debug display "small" default "0" {
@@ -7137,35 +7115,190 @@ section vpatch {
         "Yes" => "1",
         "No" => "0"
     }
-    multichoice virtual_servers display "xlarge" tcl {
-        set names {MIDEYE_SHIELD_TRAFFIC}
-        set found [list]
-        set objs [list]
-        catch {
-            set vwr_pwd [tmsh::pwd]
-            tmsh::cd /
-            set vwr_moved 1
-            set objs [tmsh::get_config /ltm virtual recursive]
-        }
-        if { [info exists vwr_moved] } { catch { tmsh::cd $vwr_pwd } }
-        foreach obj $objs {
-            set attached [list]
-            catch { set attached [tmsh::get_field_value $obj rules] }
-            set all 1
-            foreach name $names {
-                set hit 0
-                foreach rule $attached {
-                    if { [string match */$name $rule] } { set hit 1 }
+    choice vs_status display "xxlarge" tcl {
+        set vr_start ""
+        # Not known: without the starting folder the Tcl stays in the folder it read last.
+        catch { set vr_start [tmsh::pwd] }
+        array unset vr_listed
+        array set vr_listed {}
+        set vr_notread [list]
+        set vr_err ""
+        set vr_read 0
+        set vr_folders [list]
+        # Not known: without the partition list everything is read from /.
+        catch { foreach vr_o [tmsh::get_config /auth partition] { lappend vr_folders /[tmsh::get_name $vr_o] } }
+        if { [llength $vr_folders] == 0 } { set vr_folders [list /] }
+        set vr_http [list]
+        set vr_vs [list]
+        foreach vr_f $vr_folders {
+            set vr_fh [list]
+            set vr_fv [list]
+            if { [catch {
+                tmsh::cd $vr_f
+                foreach vr_o [tmsh::get_config /ltm profile http recursive] {
+                    set vr_n [tmsh::get_name $vr_o]
+                    if { [string index $vr_n 0] ne "/" } { if { $vr_f eq "/" } { set vr_n /$vr_n } else { set vr_n $vr_f/$vr_n } }
+                    lappend vr_fh $vr_n
                 }
-                if { !$hit } { set all 0 }
-            }
-            if { $all } {
-                set vs [tmsh::get_name $obj]
-                if { [string index $vs 0] ne "/" } { set vs /$vs }
-                lappend found $vs
+                foreach vr_o [tmsh::get_config /ltm virtual recursive] {
+                    set vr_n [tmsh::get_name $vr_o]
+                    if { [string index $vr_n 0] ne "/" } { if { $vr_f eq "/" } { set vr_n /$vr_n } else { set vr_n $vr_f/$vr_n } }
+                    set vr_m $vr_n
+                    set vr_d [string range $vr_m 0 [string last / $vr_m]]
+                    set vr_rules [list]
+                    # Not known: a Virtual Server without a rules field has no iRule attached.
+                    catch { set vr_rules [tmsh::get_field_value $vr_o rules] }
+                    set vr_profs [list]
+                    # Not known: a Virtual Server whose profiles cannot be read is listed only with the iRule.
+                    catch {
+                        foreach vr_p [tmsh::get_field_value $vr_o profiles] {
+                            set vr_n [lindex $vr_p 1]
+                            # Not measured: a profile in the folder of the Virtual Server may be named from that folder.
+                            if { [string index $vr_n 0] ne "/" } { lappend vr_profs $vr_d$vr_n }
+                            if { [string index $vr_n 0] ne "/" } { if { $vr_f eq "/" } { set vr_n /$vr_n } else { set vr_n $vr_f/$vr_n } }
+                            lappend vr_profs $vr_n
+                        }
+                    }
+                    lappend vr_fv [list $vr_m $vr_rules $vr_profs]
+                }
+            } vr_e] } {
+                lappend vr_notread $vr_f
+                if { $vr_err eq "" } { set vr_err $vr_e }
+            } else {
+                incr vr_read
+                foreach vr_o $vr_fh { lappend vr_http $vr_o }
+                foreach vr_o $vr_fv { lappend vr_vs $vr_o }
             }
         }
-        return [join $found "\n"]
+        if { $vr_start ne "" } {
+            # Not known: a refused return leaves the Tcl in the folder it read last.
+            catch { tmsh::cd $vr_start }
+        }
+        foreach vr_v $vr_vs {
+            set vr_n [lindex $vr_v 0]
+            # One service of this template per device: a helper in an application folder is its own.
+            if { [string match *.app/MIDEYE_SHIELD_HSSR_helper_vs $vr_n] } { continue }
+            set vr_t 0
+            foreach vr_o [lindex $vr_v 1] {
+                if { [string match */MIDEYE_SHIELD_TRAFFIC $vr_o] || $vr_o eq "MIDEYE_SHIELD_TRAFFIC" } { set vr_t 1 }
+            }
+            set vr_h 0
+            foreach vr_o [lindex $vr_v 2] {
+                if { [lsearch -exact $vr_http $vr_o] >= 0 } { set vr_h 1 }
+            }
+            if { $vr_t || $vr_h } { set vr_listed($vr_n) $vr_t }
+        }
+        set vr_err [string trimright [string range [string trim [string map [list "\t" " " "\r" " " "\n" " "] $vr_err]] 0 199] ". "]
+        set vr_all [array names vr_listed]
+        set vr_with 0
+        foreach vr_n $vr_all { incr vr_with $vr_listed($vr_n) }
+        set vr_say [list]
+        set vr_code [list]
+        if { $vr_read == 0 } {
+            lappend vr_say "Read failed; selected Virtual Servers stay selected: $vr_err."
+            lappend vr_code read_failed
+        } else {
+            if { [llength $vr_notread] } {
+                lappend vr_say "Not read: [join $vr_notread {, }]."
+                lappend vr_code partial
+            }
+            if { [llength $vr_all] == 0 } {
+                lappend vr_say "No Virtual Server with an HTTP profile found."
+                lappend vr_code none
+            } elseif { $vr_with == 0 } {
+                lappend vr_say "None has MIDEYE_SHIELD_TRAFFIC attached ([llength $vr_all] listed). Virtual patching starts on a selected Virtual Server once MIDEYE_SHIELD_TRAFFIC is attached to it."
+                lappend vr_code no_traffic
+            } else {
+                lappend vr_say "[llength $vr_all] listed, $vr_with with MIDEYE_SHIELD_TRAFFIC attached."
+                lappend vr_code ok
+            }
+            if { [llength $vr_notread] } { lappend vr_say "Error: $vr_err." }
+        }
+        return "[join $vr_say { }]\t[join $vr_code +]"
+    }
+    multichoice virtual_servers display "xxlarge" tcl {
+        set vr_start ""
+        # Not known: without the starting folder the Tcl stays in the folder it read last.
+        catch { set vr_start [tmsh::pwd] }
+        array unset vr_listed
+        array set vr_listed {}
+        set vr_notread [list]
+        set vr_err ""
+        set vr_read 0
+        set vr_folders [list]
+        # Not known: without the partition list everything is read from /.
+        catch { foreach vr_o [tmsh::get_config /auth partition] { lappend vr_folders /[tmsh::get_name $vr_o] } }
+        if { [llength $vr_folders] == 0 } { set vr_folders [list /] }
+        set vr_http [list]
+        set vr_vs [list]
+        foreach vr_f $vr_folders {
+            set vr_fh [list]
+            set vr_fv [list]
+            if { [catch {
+                tmsh::cd $vr_f
+                foreach vr_o [tmsh::get_config /ltm profile http recursive] {
+                    set vr_n [tmsh::get_name $vr_o]
+                    if { [string index $vr_n 0] ne "/" } { if { $vr_f eq "/" } { set vr_n /$vr_n } else { set vr_n $vr_f/$vr_n } }
+                    lappend vr_fh $vr_n
+                }
+                foreach vr_o [tmsh::get_config /ltm virtual recursive] {
+                    set vr_n [tmsh::get_name $vr_o]
+                    if { [string index $vr_n 0] ne "/" } { if { $vr_f eq "/" } { set vr_n /$vr_n } else { set vr_n $vr_f/$vr_n } }
+                    set vr_m $vr_n
+                    set vr_d [string range $vr_m 0 [string last / $vr_m]]
+                    set vr_rules [list]
+                    # Not known: a Virtual Server without a rules field has no iRule attached.
+                    catch { set vr_rules [tmsh::get_field_value $vr_o rules] }
+                    set vr_profs [list]
+                    # Not known: a Virtual Server whose profiles cannot be read is listed only with the iRule.
+                    catch {
+                        foreach vr_p [tmsh::get_field_value $vr_o profiles] {
+                            set vr_n [lindex $vr_p 1]
+                            # Not measured: a profile in the folder of the Virtual Server may be named from that folder.
+                            if { [string index $vr_n 0] ne "/" } { lappend vr_profs $vr_d$vr_n }
+                            if { [string index $vr_n 0] ne "/" } { if { $vr_f eq "/" } { set vr_n /$vr_n } else { set vr_n $vr_f/$vr_n } }
+                            lappend vr_profs $vr_n
+                        }
+                    }
+                    lappend vr_fv [list $vr_m $vr_rules $vr_profs]
+                }
+            } vr_e] } {
+                lappend vr_notread $vr_f
+                if { $vr_err eq "" } { set vr_err $vr_e }
+            } else {
+                incr vr_read
+                foreach vr_o $vr_fh { lappend vr_http $vr_o }
+                foreach vr_o $vr_fv { lappend vr_vs $vr_o }
+            }
+        }
+        if { $vr_start ne "" } {
+            # Not known: a refused return leaves the Tcl in the folder it read last.
+            catch { tmsh::cd $vr_start }
+        }
+        foreach vr_v $vr_vs {
+            set vr_n [lindex $vr_v 0]
+            # One service of this template per device: a helper in an application folder is its own.
+            if { [string match *.app/MIDEYE_SHIELD_HSSR_helper_vs $vr_n] } { continue }
+            set vr_t 0
+            foreach vr_o [lindex $vr_v 1] {
+                if { [string match */MIDEYE_SHIELD_TRAFFIC $vr_o] || $vr_o eq "MIDEYE_SHIELD_TRAFFIC" } { set vr_t 1 }
+            }
+            set vr_h 0
+            foreach vr_o [lindex $vr_v 2] {
+                if { [lsearch -exact $vr_http $vr_o] >= 0 } { set vr_h 1 }
+            }
+            if { $vr_t || $vr_h } { set vr_listed($vr_n) $vr_t }
+        }
+        set vr_err [string trimright [string range [string trim [string map [list "\t" " " "\r" " " "\n" " "] $vr_err]] 0 199] ". "]
+        set vr_lines [list]
+        foreach vr_n [lsort [array names vr_listed]] {
+            if { $vr_listed($vr_n) } {
+                lappend vr_lines $vr_n
+            } else {
+                lappend vr_lines "$vr_n (TRAFFIC not attached)\t$vr_n"
+            }
+        }
+        return [join $vr_lines "\n"]
     }
 }
 section score {
@@ -7219,6 +7352,56 @@ section hssr {
 }
 section hash {
     string username_salt display "xlarge" default ""
+    choice earlier_salt display "xlarge" tcl {
+        set pwd [tmsh::pwd]
+        set offer "None\t-"
+        set folders [list]
+        set listed 0
+        # Not known: the folder listing failed, so no earlier salt is offered.
+        catch {
+            tmsh::cd /
+            foreach f [tmsh::get_config sys folder recursive] {
+                set svc ""
+                # Not known: a folder whose service cannot be read is not counted.
+                catch { set svc [tmsh::get_field_value $f app-service] }
+                if { $svc eq "" || $svc eq "none" } { continue }
+                set tmpl ""
+                # Not known: a service whose template cannot be read is not counted.
+                catch { set tmpl [tmsh::get_field_value [lindex [tmsh::get_config sys application service $svc] 0] template] }
+                set t [string trimleft $tmpl /]
+                if { $t eq "MIDEYE_SHIELD" || $t eq "Common/MIDEYE_SHIELD" } {
+                    lappend folders [list "/[tmsh::get_name $f]" $svc]
+                }
+            }
+            set listed 1
+        }
+        if { $listed && [llength $folders] == 1 } {
+            set folder [lindex $folders 0 0]
+            set svc [lindex $folders 0 1]
+            set salt ""
+            set answer ""
+            set store_missing 0
+            # Not known: the iRule, the service or the store cannot be read, so no salt is offered.
+            catch {
+                set rule [tmsh::get_config ltm rule $folder/MIDEYE_SHIELD_COMMON]
+                regexp {static::MIDEYE_SHIELD_username_salt\s+\x22([^\x22]*)\x22} $rule -> salt
+                set vars [tmsh::get_field_value [lindex [tmsh::get_config sys application service $svc] 0] variables]
+                if { [regexp {hash__username_salt\s*\x7b([^\x7d]*)\x7d} $vars -> inner] } {
+                    regexp {value\s+(\S+)} $inner -> answer
+                }
+                set store /[lindex [split $folder /] 1]/MIDEYE_SHIELD_USERNAME_SALT
+                if { [catch { tmsh::get_config ltm data-group internal $store } err] } {
+                    if { [string match "*01020036*was not found*" $err] } { set store_missing 1 }
+                }
+            }
+            if { $store_missing && ($answer eq "" || $answer eq "none" || $answer eq "\x22\x22") && [regexp {^[A-Za-z0-9]{32}$} $salt] } {
+                set offer "Keep it\t$salt"
+            }
+        }
+        # Not known: a refused return leaves the form in the folder it is in.
+        catch { tmsh::cd $pwd }
+        return $offer
+    }
 }
 section block {
     choice enabled display "small" default "1" {
@@ -7267,6 +7450,7 @@ text {
     vpatch                        "Virtual Patching"
     vpatch.off                    "Turn Off Virtual Patching (check no request)"
     vpatch.monitor_only           "Virtual Patching in Monitor Only (refuse no request)"
+    vpatch.vs_status              "Virtual Server list"
     vpatch.virtual_servers        "Virtual Servers with Virtual Patching"
     score                         "Score Thresholds and Caching"
     score.hard_deny               "Hard Deny Threshold (score 0-100; at or above is denied)"
@@ -7289,6 +7473,7 @@ text {
     hssr.ssl_profile              "Server SSL Profile (used only when the certificate check above is off)"
     hash                          "Username Hashing"
     hash.username_salt            "Username Salt (leave empty to auto-generate)"
+    hash.earlier_salt             "Username Salt of the earlier version"
     block                         "Blocked-connection reporting"
     block.enabled                 "Report Blocked Connections to Shield"
     block.batch_size              "Flush after this many buffered blocked events (N, whole box; 0 = default 1000)"

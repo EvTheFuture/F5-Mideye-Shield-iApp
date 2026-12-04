@@ -172,11 +172,19 @@
                     ]
                 },
                 {
+                    "name": "vpatch_vs_status",
+                    "field": "vs_status",
+                    "label": "Virtual Server list",
+                    "type": "vs_status",
+                    "display": "xxlarge",
+                    "runtime": false
+                },
+                {
                     "name": "vpatch_virtual_servers",
                     "field": "virtual_servers",
                     "label": "Virtual Servers with Virtual Patching",
                     "type": "vs_multichoice",
-                    "display": "xlarge"
+                    "display": "xxlarge"
                 }
             ]
         },
@@ -378,6 +386,14 @@
                     "required": false,
                     "display": "xlarge",
                     "default": ""
+                },
+                {
+                    "name": "earlier_salt",
+                    "field": "earlier_salt",
+                    "label": "Username Salt of the earlier version",
+                    "type": "earlier_salt_choice",
+                    "display": "xlarge",
+                    "runtime": false
                 }
             ]
         },

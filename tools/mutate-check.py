@@ -87,38 +87,32 @@ VP_FETCH = VP_TOKEN.replace('VP_DUE_HERE', '') + NL + NL + VP_CALL
 # the copy a BIG-IP runs. Restored like any other file.
 TMPL = "iApp/MIDEYE_SHIELD.tmpl"
 
-# The Virtual Servers snippet of the iApp, from its header line to the leading-/ line,
-# as one block of the question (indent 8). The generator owns the text.
-VS_NORMALISE = 'if { [string index $vs 0] ne "/" } { set vs /$vs }'
-VS_RESTORE = 'if { [info exists vwr_moved] } { tmsh::cd $vwr_pwd }'
-VS_RESTORE_CAUGHT = 'if { [info exists vwr_moved] } { catch { tmsh::cd $vwr_pwd } }'
-
-
-def _generator_snippet():
-    """The generator's Virtual Servers snippet as (head, body) line lists."""
+# The Virtual Server list's two form blocks, as the generator emits them. The read routine is in
+# both, so each anchor runs from its block's header line to the line it changes.
+def _generator():
     path = ROOT / "iApp" / "builder" / "generate_iapp.py"
     sys.dont_write_bytecode = True  # no __pycache__ in the checkout
     spec = importlib.util.spec_from_file_location("generate_iapp", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    lines = module.vs_with_rules_tcl()
-    restored = lines.index(VS_RESTORE_CAUGHT)
-    return lines[:restored + 1], lines[restored + 1:lines.index('        ' + VS_NORMALISE) + 1]
+    return module
 
 
-VS_SNIPPET_HEAD, VS_SNIPPET_BODY = _generator_snippet()
+_GEN = _generator()
+VS_LIST = _GEN._render_vs_multichoice({"field_id": "virtual_servers", "display": "xxlarge"})
+VS_STATUS = _GEN._render_vs_status({"field_id": "vs_status", "display": "xxlarge"})
 
 
-VS_APL_CHOICES_HEAD = NL.join(
-    ['    multichoice virtual_servers display "xlarge" tcl {', '        set names {MIDEYE_SHIELD_TRAFFIC}']
-    + ['        ' + l for l in VS_SNIPPET_HEAD + VS_SNIPPET_BODY])
-VS_APL_CHOICES_READ = NL.join(
-    ['    multichoice virtual_servers display "xlarge" tcl {', '        set names {MIDEYE_SHIELD_TRAFFIC}']
-    + ['        ' + l for l in VS_SNIPPET_HEAD])
-
-
-def without_last_line(text):
-    return text[:text.rindex(NL)]
+def vs_mutant(block, line, old, new, description, nth=1, offset=0):
+    """In the nth line of a form block that holds `line` (or the one `offset` lines from it), `old` becomes `new`."""
+    hits = [i for i, text in enumerate(block) if line in text]
+    if len(hits) < nth or old not in block[hits[nth - 1] + offset]:
+        # A moved anchor reports NO MATCH, and the other mutations still run.
+        return (TMPL, f"<{line} not found in the generator's Virtual Server blocks>", "", description)
+    i = hits[nth - 1] + offset
+    last = max(i, hits[nth - 1])
+    changed = block[:i] + [block[i].replace(old, new)] + block[i + 1:last + 1]
+    return (TMPL, NL.join(block[:last + 1]), NL.join(changed), description)
 
 
 # (file, exact text to replace, replacement, behaviour being broken)
@@ -615,9 +609,89 @@ MUTATIONS = [
      '    foreach code {92 34 36 91 93} {' + NL + '        lappend map [format %c $code] $bs[format %c $code]',
      'a brace in an answer is escaped'),
     (TMPL,
-     'set _existing_rule [exec tmsh list ltm rule [tmsh::pwd]/MIDEYE_SHIELD_COMMON]',
-     'set _existing_rule [tmsh::get_config /ltm rule MIDEYE_SHIELD_COMMON]',
-     'a reconfigure keeps the deployed salt'),
+     'tmsh::get_config ltm data-group internal $_salt_store',
+     'tmsh::get_config ltm data-group internal /Common/MIDEYE_SHIELD_NO_SUCH_STORE',
+     'a reconfigure keeps the stored salt'),
+    (TMPL,
+     '        } elseif { $_dg_existed } {',
+     '        } elseif { 0 } {',
+     'an upgrade reports the new salt'),
+    (TMPL,
+     '        tmsh::create "ltm data-group internal $_salt_store type string',
+     '        set _unused "ltm data-group internal $_salt_store type string',
+     'a new install creates the salt store'),
+    (TMPL,
+     ' app-service none records add',
+     ' records add',
+     "a new install's whitelist group is not owned by the service"),
+    (TMPL,
+     '        if { [string match "*01020036*was not found*" $_err] } {' + NL + '            return 1',
+     '        if { 1 } {' + NL + '            return 1',
+     'only a not-found error means the data group is missing'),
+    (TMPL,
+     '"*01020036*was not found*" $_err] } {' + NL + '            return 1',
+     '"*01020036*was not found*" $_err] } {' + NL + '            return 0',
+     'a missing data group is created'),
+    (TMPL,
+     '            set _store_found 0' + NL + '        } else {' + NL + '            error "Mideye Shield: could not read the Username Salt in $_salt_store',
+     '            set _store_found 0' + NL + '        } else {' + NL + '            set _store_found 0 ;# ',
+     'a salt store that cannot be read stops the deploy'),
+    (TMPL,
+     '        if { [catch { set _store_records [tmsh::get_field_value $_store records] } _err] } {' + NL + '            error "Mideye Shield: could not read the Username Salt in $_salt_store',
+     '        if { [catch { set _store_records [tmsh::get_field_value $_store records] } _err] } {' + NL + '            set _unused "',
+     'a salt store whose records cannot be read stops the deploy'),
+    (TMPL,
+     '        error "Mideye Shield: could not read the Username Salt: $_salt_store holds no salt record.',
+     '        set _salt "";# ',
+     'a salt store with no salt record stops the deploy'),
+    (TMPL,
+     '    if { $_store_found } {' + NL + '        if { [catch { set _store_records',
+     '    if { $_store_found && $_earlier eq "" } {' + NL + '        if { [catch { set _store_records',
+     "the salt store comes before the earlier version's salt"),
+    (TMPL,
+     '        if { [regexp {^[A-Za-z0-9]{32}$} $_earlier] } {',
+     '        if { $_earlier ne "" } {',
+     'an earlier salt with a character outside letters and digits counts as absent'),
+    (TMPL,
+     '        if { $_kept } {' + NL + '            puts "Mideye Shield: kept the Username Salt',
+     '        if { 0 } {' + NL + '            puts "Mideye Shield: kept the Username Salt',
+     'a kept earlier salt is reported'),
+    (TMPL,
+     '        if { [regexp {^[A-Za-z0-9]{32}$} $_earlier] } {',
+     '        if { [regexp {^[A-Za-z0-9]+$} $_earlier] } {',
+     'an earlier salt that is not 32 characters counts as absent (None, a dash, a cut value)'),
+    (TMPL,
+     '{^[A-Za-z0-9]{32}$} $salt]',
+     '{^[A-Za-z0-9]+$} $salt]',
+     'the form offers only a 32-character salt'),
+    (TMPL,
+     '        set offer "None\\t-"',
+     '        set offer "None\\t"',
+     'the form never submits an empty value'),
+    (TMPL,
+     '        catch { tmsh::cd $pwd }' + NL + '        return $offer',
+     '        set _unused 1' + NL + '        return $offer',
+     'the form returns to its folder'),
+    (TMPL,
+     '    if { $listed && [llength $folders] == 1 } {',
+     '    if { $listed && [llength $folders] >= 1 } {',
+     'the form offers a salt only for exactly one service of the template'),
+    (TMPL,
+     '($answer eq "" || $answer eq "none" || $answer eq "\\x22\\x22")',
+     '(1)',
+     'the form offers nothing when the service has a stored Username Salt'),
+    (TMPL,
+     '    if { $store_missing && (',
+     '    if { 1 && (',
+     'the form offers nothing when the salt store exists'),
+    (TMPL,
+     '        set store /[lindex [split $folder /] 1]/MIDEYE_SHIELD_USERNAME_SALT',
+     '        set store /Common/MIDEYE_SHIELD_USERNAME_SALT',
+     "the form looks for the store in the service's partition"),
+    (TMPL,
+     'error "Mideye Shield: could not read the data group $dg_path ($_err). The deploy stops."',
+     'return 1',
+     'a data group that cannot be read stops the deploy'),
     (TMPL,
      'if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_irule] } {',
      'if { 0 } {',
@@ -1027,9 +1101,21 @@ MUTATIONS = [
      '"__api__base_url__" "$::api__base_url"',
      "an answer is escaped on its way into a rule body"),
     (TMPL,
-     "        if { [string range $name 0 [expr { $at - 1 }]] eq $folder } {",
-     "        if { 0 } {",
+     '"/[tmsh::get_name $f]" eq $folder ||',
+     "0 ||",
      "a reconfigure is not refused for its own service, found by its app folder"),
+    (TMPL,
+     "    if { [catch { tmsh::cd $folder } _back] } {",
+     "    if { [catch { tmsh::cd / } _back] } {",
+     "the other services are read in the deploy's folder, not from /"),
+    (TMPL,
+     '        error "Mideye Shield: could not return to $folder ($_back)"',
+     "        # no error",
+     "a failed return to the folder stops the deploy"),
+    (TMPL,
+     'if { [string match "Mideye Shield: could not return to*" $_err] } {',
+     "if { 0 } {",
+     "a failed return to the folder stops the deploy, not only warns"),
     (TMPL,
      "if { [llength $_others] > 0 } {",
      "if { 0 } {",
@@ -1296,10 +1382,6 @@ MUTATIONS = [
      "        lappend map [format %c $code] $bs[format %c $code]",
      "        lappend map [format %c $code] [format %c $code]",
      "an answer's TCL metacharacters are escaped, not passed through"),
-    (TMPL,
-     "        lappend map $bs[format %c $code] [format %c $code]",
-     "        lappend map [format %c $code] [format %c $code]",
-     "an answer read back out of a deployed iRule is unescaped"),
 
     # --- event size bounds ---
     (TRAFFIC,
@@ -3270,33 +3352,70 @@ MUTATIONS = [
      '[if { [info exists ::vpatch__off] } { set ::vpatch__off } else { format %s 0 }]',
      '[if { [info exists ::vpatch__off] } { format %s 0 } else { format %s 0 }]',
      'an answer given on the form is used, not the default'),
-    (TMPL,
-     VS_APL_CHOICES_HEAD,
-     without_last_line(VS_APL_CHOICES_HEAD),
-     'the screen lists each Virtual Server with a leading /'),
-    (TMPL,
-     VS_APL_CHOICES_READ,
-     VS_APL_CHOICES_READ.replace('        catch {' + NL, '        if { 1 } {' + NL),
-     "a Virtual Server list that cannot be read leaves the screen's lists empty"),
-    (TMPL,
-     VS_APL_CHOICES_HEAD,
-     VS_APL_CHOICES_HEAD.replace('            catch { set attached [tmsh::get_field_value $obj rules] }', '            set attached [tmsh::get_field_value $obj rules]'),
-     'a Virtual Server with no rules is left out of the list'),
-    (TMPL,
-     VS_APL_CHOICES_READ,
-     VS_APL_CHOICES_READ.replace(VS_RESTORE_CAUGHT, VS_RESTORE),
-     'the screen opens when tmsh::cd is refused'),
 ] + [
-    # The list is read from / and recursively, and the folder is restored, in each emission.
-    (TMPL, head, new, description)
-    for head, indent, where in (
-        (VS_APL_CHOICES_READ, '        ', "the screen's choices"),
-    )
-    for new, description in (
-        (head.replace('virtual recursive]', 'virtual]'), where + ' lists the Virtual Servers of every folder'),
-        (head.replace(indent + '    tmsh::cd /' + NL, ''), where + ' lists the Virtual Servers from /'),
-        (without_last_line(head), where + ' returns to the application folder'),
-    )
+    # The form's Virtual Server list and its status line.
+    (TMPL, VS_LIST[0], VS_LIST[0].replace('"xxlarge"', '"xlarge"'),
+     'the list is shown at the widest size the form allows'),
+    vs_mutant(VS_LIST, '(TRAFFIC not attached)', '"$vr_n (TRAFFIC not attached)\\t$vr_n"', '$vr_n',
+              'the list marks a Virtual Server without MIDEYE_SHIELD_TRAFFIC'),
+    vs_mutant(VS_LIST, '(TRAFFIC not attached)', '(TRAFFIC not attached)', '(see /Common/x)',
+              'the GUI groups each Virtual Server under its own folder'),
+    vs_mutant(VS_LIST, '[lsearch -exact $vr_http $vr_o] >= 0', '{ set vr_h 1 }', '{ set vr_h 0 }',
+              'the list holds a Virtual Server with an HTTP profile and no iRule'),
+    vs_mutant(VS_LIST, 'if { $vr_t || $vr_h }', '$vr_t || $vr_h', '$vr_h',
+              'the list holds a Virtual Server with the iRule and no HTTP profile'),
+    vs_mutant(VS_LIST, 'lappend vr_notread $vr_f', 'lappend vr_notread $vr_f', 'set vr_vs [list] ; lappend vr_notread $vr_f',
+              'a partition that cannot be read leaves the others listed'),
+    vs_mutant(VS_LIST, '[string match *.app/MIDEYE_SHIELD_HSSR_helper_vs $vr_n]',
+              '[string match *.app/MIDEYE_SHIELD_HSSR_helper_vs $vr_n]', '0',
+              "the template's own HSSR helper Virtual Server is left out"),
+    vs_mutant(VS_LIST, '[string match *.app/MIDEYE_SHIELD_HSSR_helper_vs $vr_n]', '*.app/', '*/',
+              "a Virtual Server with the helper's name outside an application folder is listed"),
+    vs_mutant(VS_LIST, 'catch { tmsh::cd $vr_start }', 'catch { tmsh::cd $vr_start }', 'set vr_start $vr_start',
+              'the list returns to the folder it starts in'),
+    vs_mutant(VS_LIST, 'else { set vr_n $vr_f/$vr_n }', '$vr_f/$vr_n', '/$vr_n',
+              'HTTP profiles read in a partition are named by their full path', nth=1),
+    vs_mutant(VS_LIST, 'else { set vr_n $vr_f/$vr_n }', '$vr_f/$vr_n', '/$vr_n',
+              'the profiles a Virtual Server names in its partition are named by their full path', nth=3),
+    vs_mutant(VS_LIST, 'else { set vr_n $vr_f/$vr_n }', '$vr_f/$vr_n', '/$vr_n',
+              'Virtual Servers read in a partition are named by their full path', nth=2),
+    vs_mutant(VS_LIST, 'else { set vr_n $vr_f/$vr_n }', '{ set vr_n /$vr_n }', '{ set vr_n $vr_n }',
+              'Virtual Servers read from / get their leading slash', nth=2),
+    vs_mutant(VS_LIST, '{ lappend vr_profs $vr_d$vr_n }', 'lappend vr_profs $vr_d$vr_n', 'set vr_d $vr_d',
+              "a profile named from the Virtual Server's own folder is found"),
+    vs_mutant(VS_LIST, 'array unset vr_listed', 'array unset vr_listed', 'set vr_listed(x) 0 ; unset vr_listed(x)',
+              'blocks that share one interpreter carry nothing from one run to the next'),
+    vs_mutant(VS_LIST, 'catch { set vr_rules [tmsh::get_field_value $vr_o rules] }',
+              'catch { set vr_rules [tmsh::get_field_value $vr_o rules] }', 'set vr_rules [tmsh::get_field_value $vr_o rules]',
+              'a Virtual Server with no rules does not stop the read'),
+    vs_mutant(VS_LIST, 'foreach vr_p [tmsh::get_field_value $vr_o profiles] {', 'catch {', 'if { 1 } {',
+              'a Virtual Server whose profiles cannot be read is listed when it has the iRule', offset=-1),
+    vs_mutant(VS_LIST, 'if { [llength $vr_folders] == 0 }', '[llength $vr_folders] == 0', '0',
+              'without a partition list the Virtual Servers are read from /'),
+    vs_mutant(VS_LIST, '|| $vr_o eq "MIDEYE_SHIELD_TRAFFIC"', '|| $vr_o eq "MIDEYE_SHIELD_TRAFFIC"', '',
+              "a MIDEYE_SHIELD_TRAFFIC in the partition's own root counts as attached"),
+    vs_mutant(VS_STATUS, '"Not read: [join $vr_notread {, }]."', 'lappend vr_say', 'set vr_x',
+              'the status names the partition not read'),
+    vs_mutant(VS_STATUS, 'lappend vr_say "Error: $vr_err."', ': $vr_err."', '."',
+              'the status gives the error of a partition not read'),
+    vs_mutant(VS_STATUS, 'Read failed; selected Virtual Servers stay selected: $vr_err.', ': $vr_err.', '.',
+              'a Virtual Server list that cannot be read gives the error'),
+    vs_mutant(VS_STATUS, '} elseif { $vr_with == 0 } {', '$vr_with == 0', '0',
+              'with no iRule attached, the status says so first'),
+    vs_mutant(VS_STATUS, 'incr vr_with $vr_listed($vr_n)', 'incr vr_with $vr_listed($vr_n)', 'incr vr_with',
+              'the status counts the Virtual Servers with the iRule'),
+    vs_mutant(VS_STATUS, 'set vr_err [string trimright', '[string map [list "\\t" " " "\\r" " " "\\n" " "] $vr_err]', '$vr_err',
+              'an error with a tab or line break stays one item'),
+    vs_mutant(VS_STATUS, 'set vr_err [string trimright', '0 199]', '0 999]',
+              'an error is cut to 200 characters'),
+    vs_mutant(VS_STATUS, 'set vr_err [string trimright', '". "]', '" "]',
+              'an error that ends in a full stop gets no second one'),
+    vs_mutant(VS_STATUS, '"Not read: [join $vr_notread {, }]."', '{, }', '{ }',
+              'the status names every partition not read'),
+    vs_mutant(VS_STATUS, 'lappend vr_notread $vr_f', 'lappend vr_notread $vr_f', 'set vr_vs [list] ; set vr_read 0 ; lappend vr_notread $vr_f',
+              'one partition that cannot be read does not fail the status'),
+    vs_mutant(VS_STATUS, 'catch { tmsh::cd $vr_start }', 'catch { tmsh::cd $vr_start }', 'set vr_start $vr_start',
+              'the status returns to the folder it starts in'),
 ]
 
 

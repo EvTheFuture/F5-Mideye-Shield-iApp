@@ -13,6 +13,7 @@ lint:
 test: lint
 	@set -e; for f in tests/test_*.tcl; do echo "== $$f"; tclsh $$f; done
 	@set -e; for f in tests/test_*.py; do echo "== $$f"; python3 -I $$f; done
+	@python3 -I tools/check-deploy-tcl.py
 
 # Prove the tests can fail. Breaks one behaviour at a time and requires the
 # suite to notice; a green `test` says nothing about assertions that cannot fail.
