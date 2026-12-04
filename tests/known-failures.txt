@@ -1,0 +1,4 @@
+# Failures the code has today. Each check must still see its line fail:
+# a fix that makes one pass deletes that line. A new line needs its reason in the PR.
+# <kind> <key>. restricted: text the restricted deploy run prints. exec, catch: <unit>: <code>.
+# A failed read of the Virtual Servers becomes an empty list with no reason.

@@ -27,7 +27,7 @@ proc proc_body {text name} {
     return ""
 }
 
-foreach name {_escape_answer _unescape_answer} {
+foreach name {_escape_answer} {
     set body [proc_body $tmpl $name]
     assert {$body ne ""} "$name is in the generated template"
     eval $body
@@ -58,8 +58,6 @@ foreach s $cases {
     catch { eval "set reloaded \"$esc\"" }
     assert {$reloaded eq $s} "escaped answer reloads unchanged: $s"
 
-    assert {[_unescape_answer $esc] eq $s} "escaping round-trips: $s"
-
     # The string sits inside the braced RULE_INIT body, whose brace counting
     # does not stop at quotes.
     set got "<threw>"
@@ -69,15 +67,5 @@ foreach s $cases {
     }
     assert {$got eq $s} "escaped answer survives a braced body: $s"
 }
-
-# The salt is the one answer read back out of a deployed iRule, when the
-# administrator clears the field and expects the old value to survive. Without
-# the unescape it is escaped twice and silently changes, which invalidates
-# every username hashed under it.
-set salt {p@ss$w[o]rd\"}
-set rule "when RULE_INIT \{\n    set static::MIDEYE_SHIELD_username_salt \"[_escape_answer $salt]\"\n    set static::MIDEYE_SHIELD_dns \"\"\n\}"
-set recovered ""
-regexp -line {^\s*set static::MIDEYE_SHIELD_username_salt\s+"(.*)"\s*$} $rule -> recovered
-assert {[_unescape_answer $recovered] eq $salt} "a deployed salt reads back as itself"
 
 finish

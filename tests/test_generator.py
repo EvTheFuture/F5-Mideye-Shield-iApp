@@ -152,6 +152,14 @@ class ExitCodes(unittest.TestCase):
         self.assertEqual(code, 8, err)
         self.assertIn("unbalanced braces", err)
 
+    def test_2_a_status_line_without_its_list(self):
+        text = read(self.inputs.settings)
+        self.inputs.settings.write_text(text.replace('"type": "vs_multichoice"', '"type": "string"', 1),
+                                        encoding="utf-8", newline="\n")
+        code, err = self.inputs.run()
+        self.assertEqual(code, 2, err)
+        self.assertIn("vs_status field but no vs_multichoice field", err)
+
 
 def json_first_section_id(path):
     import json
@@ -260,6 +268,25 @@ class AbsentAnswers(unittest.TestCase):
         self.assertNotRegex(built, r"info exists \$|\[set \$")
 
 
+class EarlierSaltField(unittest.TestCase):
+    def test_the_hash_section_offers_the_earlier_salt_with_its_own_tcl(self):
+        inputs = Inputs(self)
+        code, err = inputs.run("--strict")
+        self.assertIsNone(code, err)
+        built = read(inputs.output)
+        section = re.search(r"^section hash \{\n(.*?)^\}", built, re.MULTILINE | re.DOTALL).group(1)
+        self.assertRegex(section, r'(?s)string username_salt .*\n    choice earlier_salt display "xlarge" tcl \{')
+        field = section[section.index("choice earlier_salt"):]
+        self.assertIn("tmsh::cd /", field)
+        self.assertIn(r"Keep it\t$salt", field)
+        self.assertIn(r"None\t-", field)
+        self.assertIn("hash.earlier_salt", built)
+        self.assertNotRegex(field, r"\bexec\b|\bopen\b|\bfile\b")
+        # How the APL parser treats a backslash brace is not measured.
+        self.assertNotIn(r"\{", field)
+        self.assertNotIn(r"\}", field)
+
+
 class CommittedTemplate(unittest.TestCase):
     def test_the_real_inputs_rebuild_the_committed_template(self):
         inputs = Inputs(self)
@@ -298,7 +325,14 @@ KEPT_IMPLEMENTATION_PROCS = (
     "_vs_with_rules",
 )
 # Unused since the answers became literal; kept only for the rule above.
-UNUSED_STUB_PROCS = ("_answer_or_default", "_answer_or_filter_attached", "_vs_with_rules")
+UNUSED_STUB_PROCS = (
+    "_MIDEYE_SHIELD_entry_template",
+    "_MIDEYE_SHIELD_parse_services",
+    "_answer_or_default",
+    "_answer_or_filter_attached",
+    "_unescape_answer",
+    "_vs_with_rules",
+)
 
 
 def implementation_text(template):

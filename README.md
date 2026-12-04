@@ -38,7 +38,15 @@ Virtual Servers: you do that.
   `MIDEYE_SHIELD_BLACKLIST` in the partition, when they are missing. The
   whitelist starts with the RFC 1918 ranges, so private addresses are never
   scored. [Before you deploy](docs/deploying.md#before-you-deploy) says why
-  that matters behind a proxy.
+  that matters behind a proxy. The iApp also creates
+  `MIDEYE_SHIELD_USERNAME_SALT`, which holds the *Username Salt* and belongs
+  to the Application Service: do not edit it
+  ([upgrading](docs/deploying.md#upgrading-from-105-or-106)). On a new install, the Application Service owns
+  the three default whitelist records (F5 bug ID983021). You can add records at
+  any time. To remove a default record, use one of these:
+  - Turn off Strict Updates for the Application Service.
+  - Run `tmsh save sys config && tmsh load sys config`.
+  - Reboot the BIG-IP.
 - **The API path:** the iRules reach the Shield API through HSSR, a sideband
   iRule, and a small helper Virtual Server. Let the iApp install both.
 - **The log:** the iRules log to `/var/log/ltm`.
@@ -87,8 +95,10 @@ save a UCS archive, and deploy one Application Service per BIG-IP.
    protect with virtual patching. Read
    [Where to attach it](docs/traffic-intelligence.md#where-to-attach-it) first:
    reporting is on by default, so the iRule starts sending query strings and
-   header names at once. For virtual patching, also reconfigure and select the
-   Virtual Server under *Virtual Servers with Virtual Patching*.
+   header names at once. For virtual patching, also select the Virtual Server
+   under *Virtual Servers with Virtual Patching* when you deploy or reconfigure.
+   The list shows every Virtual Server with an HTTP profile, so you can select
+   it before or after you attach the iRule.
 5. For an APM Virtual Server, attach `MIDEYE_SHIELD_APM` and add two iRule
    Event agents to the access policy:
    - Add `MIDEYE_SHIELD-VALIDATE_IP` before the logon page. Branch on
@@ -108,7 +118,9 @@ Installation is manual on purpose. Nothing in this repository deploys to a
 BIG-IP, so the path it tests is the path that you follow.
 
 [Deploying](docs/deploying.md) has the settings you choose, upgrades and the
-full back-out steps.
+full back-out steps. An upgrade from 1.0.5 or 1.0.6 in the GUI keeps the
+*Username Salt*. Over iControl REST or tmsh the first reconfigure makes a new
+salt, unless you enter the old one.
 
 ## Backing out
 

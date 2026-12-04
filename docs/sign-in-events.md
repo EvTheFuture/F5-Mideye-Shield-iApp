@@ -35,7 +35,10 @@ score wait. The report wait is [below](#when-the-api-does-not-answer).
 - The outcome (`reason`), and the method on a `success` only.
 - A salted hash of the username: SHA-512 over *Username Salt* and the
   username with its ASCII letters in lower case. The username itself never
-  leaves the device.
+  leaves the device. The salt stays the same across reconfigures. An upgrade
+  from 1.0.5 or 1.0.6 makes a new salt once, unless the GUI shows **Keep it**
+  for the earlier salt, or *Username Salt* is set in the form:
+  [Upgrading from 1.0.5 or 1.0.6](deploying.md#upgrading-from-105-or-106).
 - The enforcing server's name, as APM's `session.server.network.name` gives
   it, when it is set (`enforcedBy`).
 - The client context below. Each value is left out when it is not known.
