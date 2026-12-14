@@ -18,6 +18,7 @@ proc clock {sub args} {
 }
 namespace eval IP  { proc client_addr {} { return "203.0.113.7" } }
 namespace eval SSL { proc cipher {args} { return "ECDHE-RSA-AES128-GCM-SHA256" } }
+proc virtual {args} { return /Common/vs_test }
 namespace eval HTTP {
     proc method  {} { return "GET" }
     proc version {} { return "1.1" }
@@ -59,7 +60,7 @@ uplevel #0 $::EVENT_BODY(HTTP_RESPONSE)
 assert {[llength $::ENQUEUED] == 1} "old shape: a request-target HTTP::path rejects still enqueues the event"
 set ev [lindex $::ENQUEUED 0]
 assert {[string match {*"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1"*} $ev]} "the event keeps the JA4"
-assert {[string match {*"application":{"id":"example.com"}*} $ev]}            "the event keeps the host"
+assert {[string match {*"application":{"id":"/Common/vs_test"}*} $ev]}        "the event names the Virtual Server"
 assert {![string match {*"resource":*} $ev]}                                  "no resource is reported for it"
 assert {[lsearch -glob $::LOGGED "*capture failed*"] < 0}                     "it is not reported as a capture failure"
 assert {[lsearch -glob $::LOGGED "*cut short*"] < 0}                           "nor as a cut: a rejected target is expected, not a throw"

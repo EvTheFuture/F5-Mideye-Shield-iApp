@@ -173,9 +173,9 @@ closing connection.
 - **Who pays:** TMM memory.
 - **The event buffers:** a traffic event is at most 8192 bytes. So the default
   cap of 5000 holds at most 40.96 MB across the box, 10.24 MB a TMM on 4 TMMs
-  (bound). A full browser event is 816 bytes and a slim one 320, and four
-  slim events to one full one average 419 bytes. At that size, the cap holds
-  about 2.1 MB (counted: `tclsh tests/test_event_bounds.tcl` prints the two
+  (bound). A full browser event is 873 bytes and a slim one 377, and four
+  slim events to one full one average 476 bytes. At that size, the cap holds
+  about 2.4 MB (counted: `tclsh tests/test_event_bounds.tcl` prints the two
   sizes).
 - **The caches on each TMM:** the score copies, the allow marks and the
   traffic intelligence marks are each emptied at 10,000 entries (counted from
@@ -195,7 +195,7 @@ closing connection.
 - **Who pays:** the connection whose event runs a session-table command. Such a
   command can wait for another TMM.
 - **How often:** none on the path that buffers an event. The once-a-second
-  housekeeping on each TMM runs up to 60 of them for the counters (counted: 27 counters plus 3 for fast allows, each with a `table add` and a `table incr`), plus the
+  housekeeping on each TMM runs up to 60 of them for the counters (counted: 27 counters plus 3 for allows by the repeat-allow shortcut, each with a `table add` and a `table incr`), plus the
   hit-report window write. Others run once for each new client or network
   (counted).
 - **The cost of one command:** unknown.

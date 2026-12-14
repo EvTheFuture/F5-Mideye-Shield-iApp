@@ -1,6 +1,6 @@
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_VPATCH
-# Version : 0.1.6
+# Version : 0.1.7
 # Author  : Mideye
 # Date    : 2026-10-27
 #
@@ -1713,6 +1713,8 @@ proc REFRESH_RULE_SET {} {
     } err] } {
         set status ""
         set RESP_BODY $err
+        # An older COMMON lacks _HSSR_FAILURE_TEXT during an upgrade or a rollback.
+        catch { set RESP_BODY [call /__partition__/MIDEYE_SHIELD_COMMON::_HSSR_FAILURE_TEXT $err] }
     }
     catch { call /__partition__/MIDEYE_SHIELD_VPATCH::CHECK_AND_HOLD_ANSWER $status $RESP_HEADERS $RESP_BODY }
 

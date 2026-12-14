@@ -8,7 +8,7 @@ repository.
 
 ## JA4 (TLS client fingerprinting) — BSD 3-Clause
 
-Used by `iRules/MIDEYE_SHIELD_TRAFFIC.tcl`, whose ClientHello byte parsing is
+Used by `iRules/MIDEYE_SHIELD_TRAFFIC_LIB.tcl`, whose ClientHello byte parsing is
 adapted from [`f5devcentral/f5-ja4`](https://github.com/f5devcentral/f5-ja4)
 (`ja4.irule`). The JA4 specification and reference implementation are by
 [FoxIO](https://github.com/FoxIO-LLC/ja4).

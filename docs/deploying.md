@@ -37,11 +37,11 @@ back out.
   [Scoring and blocking](scoring.md#who-waits-for-a-score) says how long.
 - **Treat the client secret as readable by anyone who can read iRules.** The
   form masks it, and the Application Service keeps it encrypted. But
-  `MIDEYE_SHIELD_COMMON` holds it in clear, and so do `bigip.conf`,
+  `MIDEYE_SHIELD_SETTINGS` holds it in clear, and so do `bigip.conf`,
   `tmsh list ltm rule`, a UCS archive and a QKView. Use credentials issued for
   this device alone. Ask Mideye to rotate them whenever a UCS or a QKView
   leaves your organisation. The *Username Salt* is also in clear in
-  `MIDEYE_SHIELD_COMMON`, in the data group `MIDEYE_SHIELD_USERNAME_SALT`, in
+  `MIDEYE_SHIELD_SETTINGS`, in the data group `MIDEYE_SHIELD_USERNAME_SALT`, in
   the Application Service's answers, where the form keeps the earlier
   version's salt, and in the GUI's reconfigure page, which offers it.
 - **Check the path to the API.** Through a TLS-inspecting proxy, turn the
@@ -55,7 +55,9 @@ A score runs from 0 to 100. A connection is refused when its score is at or
 above *Hard Deny Threshold*.
 
 You enter every setting in the iApp form, and a reconfigure writes it into
-the iRules. Each number has a minimum: 0 for the two thresholds, *API Token
+the iRules. A reconfigure that changes only settings, such as turning debug
+logging on, changes only `MIDEYE_SHIELD_SETTINGS`. The rules that you attach keep their
+names. Each number has a minimum: 0 for the two thresholds, *API Token
 Safeguard* and the traffic budget, and 1 for the others. A value that is not a
 whole number, or is below its minimum, becomes the default.
 
@@ -66,6 +68,11 @@ whole number, or is below its minimum, becomes the default.
 | Connection Score Cache Time | seconds | 300 | the BIG-IP asks Shield less often, and a score that Shield changes arrives later. | the BIG-IP asks Shield more often, and a changed score arrives sooner. |
 | Login Score Cache Time | seconds | 10 | an APM sign-in uses an older score, and asks Shield less often. | an APM sign-in uses a newer score, and asks Shield more often. |
 | Deny Score Cache Time | seconds | 3600 | a refused address stays refused longer, also after Shield clears it. Known-bad addresses stay refused through a longer API outage. | Shield's clearing of an address takes effect sooner. Known-bad addresses are asked about again sooner. |
+
+Changing the HSSR mode, between installing a helper and naming your own, puts
+a new path to the HSSR iRule into the libraries. A library of the same name
+can keep calling the old HSSR iRule until the BIG-IP restarts. This happens
+only on TMOS 17.5.1.8 and later.
 
 The other settings are on the page of the part they belong to:
 
@@ -105,15 +112,35 @@ denies every sign-in then, because only that iRule sets the variable. So:
 
 1. Change the branch to `!= 0`, and apply the policy.
 2. Remove the two iRule Event agents.
-3. Detach the iRule.
+3. Untick the iRule in the form and reconfigure. If you attached it by hand,
+   detach it by hand.
 
 `MIDEYE_SHIELD_CONNECTION` and `MIDEYE_SHIELD_TRAFFIC` can be detached at any
-time. To remove the template's objects, detach every iRule, then delete the
-Application Service. A BIG-IP keeps an iRule that a Virtual Server still uses.
+time, in the same way.
 
-The two data groups, `MIDEYE_SHIELD_WHITELIST` and `MIDEYE_SHIELD_BLACKLIST`,
-stay after the delete. On a new install, you can delete `MIDEYE_SHIELD_WHITELIST`
-only after `tmsh save sys config && tmsh load sys config`, or a reboot.
+To remove the template's objects, delete the Application Service. TMOS refuses
+the delete while a Virtual Server still uses one of its iRules, and the service
+stays. The error reads, with your own names:
+
+```text
+01070265:3: The rule (/Common/shield.app/MIDEYE_SHIELD_CONNECTION) cannot be deleted because it is in use by a virtual server (/Common/vs_web).
+```
+
+So delete in this order:
+
+1. Untick every list under *Attach the iRules*, and reconfigure.
+2. Read the log, and detach by hand each iRule that the reconfigure did not
+   remove, and each iRule that you attached by hand.
+3. Delete the Application Service.
+
+The deploy logs each change and each skip to `/var/tmp/scriptd.out` on the
+BIG-IP. Read it to see what the reconfigure did.
+
+Up to three data groups stay after the delete: `MIDEYE_SHIELD_WHITELIST`,
+`MIDEYE_SHIELD_BLACKLIST` and `MIDEYE_SHIELD_ATTACHED`. The last exists only
+after the iApp has written a record. On a new install, you can delete
+`MIDEYE_SHIELD_WHITELIST` only after `tmsh save sys config && tmsh load sys config`,
+or a reboot.
 
 ### Going back to an earlier version
 
@@ -122,15 +149,100 @@ device back to that time, so changes made since are lost. Do not import the
 older template file over the newer one: TMOS refuses a template that lacks a
 Tcl procedure that the installed one has, and changes nothing.
 
-In a build from before `MIDEYE_SHIELD_TRAFFIC` checked requests,
-`MIDEYE_SHIELD_FILTER` does the check. If you go back to one, attach
-`MIDEYE_SHIELD_FILTER` to each Virtual Server to protect.
+**On TMOS 17.5.1.8 to 17.5.1.11, restart TMM after the load:**
+`tmsh restart sys service tmm`. The restart drops every connection, so plan
+for it. On these versions, F5 bug ID2493485 can keep an older body of an iRule
+running. The attached iRules have the same names in every version. So after
+the load, TMM can run a body that calls a procedure that no longer exists.
+Each connection that reaches such a call is reset.
 
-## Upgrading from 1.0.5 or 1.0.6
+The same holds when you delete the Application Service and create it again
+under the same name. On TMOS 17.5.1.9, TMM then ran the attached iRule of an
+earlier version, and reset connections until TMM restarted. To upgrade,
+reconfigure the Application Service instead. From 1.0.8 on, an upgrade by
+reconfigure is not affected.
 
-This version does not use `exec`, so its deploy cannot read the old
-*Username Salt* from the `MIDEYE_SHIELD_COMMON` iRule in the Application
-Service's folder. The form reads it instead, when the GUI shows it.
+## Upgrading
+
+The steps are the same from every earlier version:
+
+1. **Save a UCS archive.** To go back, you load it.
+2. **Remove your own calls to Shield.** If an iRule of your own calls a Shield
+   procedure, such as `GET_STATS`, remove the call. The reconfigure deletes
+   the old library even while your iRule calls it. Each connection that then
+   reaches the call is reset.
+3. **Import the template as an Administrator.** Open **iApps ›› Templates ››
+   Templates** and choose **Import...**. Tick **Overwrite Existing
+   Templates**, select the file, and choose **Upload**. The Application
+   Service runs the installed version until step 4.
+4. **Reconfigure the Application Service.** Open **iApps ›› Application
+   Services**, then the service, then its **Reconfigure** tab. The form shows
+   the new version. It keeps your answers, the client secret included, and
+   shows each new field with its default. Check the fields in
+   [New fields and changed defaults](#new-fields-and-changed-defaults). From
+   1.0.6 or earlier, also check [the Username Salt](#the-username-salt). Then
+   choose **Finished**.
+5. **Check the log.** In `/var/log/ltm`, each line that the iRules write starts
+   with the new version, for example `v1.0.8`. A SIEM or alert rule that
+   matches the start of a line must allow for it.
+6. **Add your calls back** with the new library name
+   ([Statistics](scoring.md#statistics)).
+
+The iRules attached to Virtual Servers keep their names:
+`MIDEYE_SHIELD_CONNECTION`, `MIDEYE_SHIELD_TRAFFIC`, `MIDEYE_SHIELD_APM`,
+`MIDEYE_SHIELD_CERT_CHECK` and `MIDEYE_SHIELD_HSSR_helper`. They stay
+attached, so you attach nothing again. Under *Attach the iRules*, nothing is
+ticked, and the lists mark your Virtual Servers "(attached by hand)". Leave
+them unticked, and they stay attached. Tick one, and the iApp manages it from
+then on ([What to attach where](../README.md#what-to-attach-where)).
+
+Each library has the version in its name, for example
+`MIDEYE_SHIELD_COMMON_1_0_8`. The reconfigure creates the new libraries and
+deletes the old ones. A new name protects the upgrade from F5 bug ID2493485.
+On TMOS 17.5.1.8 to 17.5.1.11, that bug can keep running the old body of a
+changed procedure for new connections. Before 1.0.8, an upgrade on these
+versions could run old code, or log `wrong # args` and let a connection in
+unscored.
+
+**After a TMOS upgrade,** reconfigure the Application Service too. Until then,
+Shield can see the old TMOS version
+([The User-Agent header](api-client.md#the-user-agent-header)).
+
+### New fields and changed defaults
+
+A reconfigure keeps each answer that the Application Service has stored. A
+field that your version did not have shows its default:
+
+| Field | New in | Default |
+|---|---|---|
+| *Report client fingerprints for all traffic*, and the other *Traffic Intelligence* fields | 1.0.5 | Yes. It reports only from a Virtual Server with `MIDEYE_SHIELD_TRAFFIC`, which 1.0.4 did not have. |
+| *Turn Off Virtual Patching* | 1.0.6 | No |
+| *Virtual Patching in Monitor Only* | 1.0.6 | Yes |
+| *Virtual Servers with Virtual Patching* | 1.0.6 | None selected |
+| *Blank query values* | 1.0.6 | No |
+| *Connections a second each TMM fingerprints, at most* | 1.0.6 | 30 |
+| *Check the Shield API certificate* | 1.0.6 | Against the BIG-IP's CA bundle, for a helper that the iApp installs |
+| *Username Salt of the earlier version* | 1.0.7 | [The Username Salt](#the-username-salt) |
+| *Attach the iRules* | 1.0.8 | Nothing ticked |
+
+Over iControl REST or `tmsh ... execute-action definition`, the deploy uses the
+same defaults for the answers that the service lacks. To keep traffic
+reporting off, send `traffic__enabled` as `0`.
+
+These defaults changed. A service that has the old value keeps it. To use the
+new default, enter it:
+
+| Field | Old default | New default | Changed in |
+|---|---|---|---|
+| *Deny Score Cache Time* | 86400 s | 3600 s | 1.0.6 |
+| Blocked events: *Flush after this many buffered blocked events* | 200 | 1000 | 1.0.5 |
+| Blocked events: *Maximum buffered blocked events before dropping* | 1000 | 5000 | 1.0.5 |
+
+### The Username Salt
+
+Up to 1.0.6, the salt is only in the `MIDEYE_SHIELD_COMMON` iRule. From 1.0.7
+on, the deploy does not use `exec`, so it cannot read the salt there. The form
+reads it instead, when the GUI shows it.
 
 - **You reconfigure in the GUI:** *Username Salt of the earlier version* shows
   **Keep it**. Reconfigure as it is, and the deploy keeps the old salt. It
@@ -148,9 +260,12 @@ Service's folder. The form reads it instead, when the GUI shows it.
   `/var/tmp/scriptd.out`:
   `Mideye Shield: a new Username Salt was made. Username hashes made before this deploy do not match the new ones.`
   The username hashes from before the upgrade do not match the hashes after it.
-  1.0.5 already made a new salt at every reconfigure.
 - **You entered a *Username Salt* in the form:** the deploy keeps it as it is.
   Nothing changes for you.
+
+From 1.0.6 on, the hash also puts the username's ASCII letters in lower case.
+So from 1.0.5 or earlier, the hash of a username with capitals changes, also
+when the salt stays.
 
 If the field shows **None**, or without the GUI:
 
@@ -171,13 +286,3 @@ removes that data group. If you clear the field later, the next reconfigure
 makes a new salt and reports it. Over REST or tmsh, send
 `hash__earlier_salt` empty when you clear it, or the deploy goes back to the
 salt of the earlier version.
-
-## Upgrading from a version where you attached `MIDEYE_SHIELD_FILTER`
-
-1. Attach `MIDEYE_SHIELD_TRAFFIC` to those Virtual Servers.
-2. Reconfigure the Application Service. After the upgrade no Virtual Server is
-   selected for virtual patching, as on a new install: select them. The list
-   shows every Virtual Server with an HTTP profile. One marked
-   *(TRAFFIC not attached)* does not have the iRule yet. Step 1
-   and this step can come in either order, with no second reconfigure.
-3. Detach `MIDEYE_SHIELD_FILTER`. It is now a library, and checks no request.

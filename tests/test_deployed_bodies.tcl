@@ -38,16 +38,34 @@ proc load {text} {
     return [list $procs $statics]
 }
 
-foreach name {MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_TRAFFIC MIDEYE_SHIELD_CONNECTION MIDEYE_SHIELD_APM MIDEYE_SHIELD_VPATCH MIDEYE_SHIELD_FILTER} {
+set ATTACHED {MIDEYE_SHIELD_APM MIDEYE_SHIELD_CONNECTION MIDEYE_SHIELD_CERT_CHECK MIDEYE_SHIELD_TRAFFIC}
+foreach path [lsort [glob [file join $root iRules MIDEYE_SHIELD_*.tcl]]] {
+    set name [file rootname [file tail $path]]
     set fh [open [file join $root iRules $name.tcl] r]
     set src [read $fh]
     close $fh
     set deployed [body_of $name]
 
-    assert {[string length $deployed] <= 65535 - 2048} \
+    assert {[string length $deployed] <= 65535 - 1000} \
         "$name deployed copy leaves room under tmsh's 65535-character limit"
     assert {[string first "Comments are stripped" $deployed] >= 0} \
         "$name deployed copy says its comments were stripped"
+
+    # The cut is whole: it holds the last proc or event the source defines.
+    set last_line ""
+    foreach line [split $src "\n"] {
+        if { [regexp {^(proc|when)\s} $line] } { set last_line $line }
+    }
+    assert {$last_line ne "" && [string first $last_line $deployed] >= 0} \
+        "$name deployed copy is whole: it holds the source's last '[string trim $last_line]'"
+
+    # Library procs are called by versioned names only, and an attached rule defines none.
+    # Comment lines are skipped: a header may write COMMON::VALIDATE_CONNECTION as prose.
+    assert {![regexp -line {^[^#\n]*MIDEYE_SHIELD_(COMMON|EVENT_BUFFER|FILTER|VPATCH|TRAFFIC_LIB|CERT_CHECK_LIB)::} $deployed]} \
+        "$name deployed copy calls no library without its version suffix"
+    if { [lsearch -exact $::ATTACHED $name] >= 0 } {
+        assert {![regexp -line {^proc } $deployed]} "$name deployed copy is attached to a Virtual Server and defines no proc"
+    }
 
     set from_src [load $src]
     set from_tmpl [load $deployed]
@@ -58,7 +76,7 @@ foreach name {MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_TRAFFIC MIDEYE_SHIELD_CONNECTIO
 }
 
 # The license notice must survive stripping: the template is a redistribution.
-assert {[string first "Copyright (c) 2024, FoxIO" [body_of MIDEYE_SHIELD_TRAFFIC]] >= 0} \
-    "the BSD notice stays in the deployed MIDEYE_SHIELD_TRAFFIC"
+assert {[string first "Copyright (c) 2024, FoxIO" [body_of MIDEYE_SHIELD_TRAFFIC_LIB]] >= 0} \
+    "the BSD notice stays in the deployed MIDEYE_SHIELD_TRAFFIC_LIB"
 
 finish

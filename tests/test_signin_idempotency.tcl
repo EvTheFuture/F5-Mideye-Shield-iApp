@@ -120,6 +120,7 @@ reset
 set ::SESSION(session.user.agent) ""
 set ::SESSION(session.logon.last.username) ""
 set ::SID ""
+set ::VIRTUAL_NAME ""
 REPORT_AUTH_RESULT 1.2.3.4 "" [list "" "" "" ""]
 assert {[lindex $::BODIES 0] eq {{"events":[{"ipAddress":"1.2.3.4","observedAt":"2026-08-14T09:00:00+0200","authentication":{"outcome":"invalid_password"}}]}}}     "the key is a header only: the body is the minimal event"
 

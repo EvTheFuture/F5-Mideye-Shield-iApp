@@ -1,5 +1,6 @@
-# TRAFFIC may run beside an older COMMON while an upgrade or a rollback is under
-# way. Upstream 1.0.5's COMMON has neither _SENSOR_ID nor _LOG_THROTTLED: the
+# TRAFFIC calls the libraries of its own build, so a COMMON without a proc is not an
+# expected pairing. The library may still lack a proc (a body the box kept under a
+# reused name): upstream 1.0.5's COMMON has neither _SENSOR_ID nor _LOG_THROTTLED. The
 # event still goes, without the source it cannot name, and a fault is still
 # logged. A fault that stands is logged once in 10 seconds by each handler, not
 # once per request, and no handler throws for it.

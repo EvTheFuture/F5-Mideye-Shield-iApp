@@ -35,6 +35,7 @@ namespace eval IP {
 }
 namespace eval SSL { proc cipher {args} { throws SSL::cipher; return "ECDHE-RSA-AES128-GCM-SHA256" } }
 namespace eval TCP { proc rtt {} { throws TCP::rtt; return 320 } }
+proc virtual {sub args} { throws "virtual name"; return /Common/vs_test }
 namespace eval HTTP {
     proc cookie {args} { after_respond; throws HTTP::cookie; return "0c7f2a9d5e3b4816a1f0d9c8b7e6a5d4" }
     proc method  {} { after_respond; throws HTTP::method;  return "GET" }
@@ -161,7 +162,7 @@ assert {[llength $::ENQUEUED] == 1}                              "a host throw s
 assert {![string match {*"host":*} [event]]}                     "without a host"
 assert {[string match {*"uri":"/login?next=x"*} [event]]}        "with the uri"
 assert {[string match {*"method":"GET"*} [event]]}               "and the method"
-assert {![string match {*"destination":*} [event]]}              "and no destination"
+assert {[string match {*"destination":\{"application":\{"id":"/Common/vs_test"\}\}*} [event]]} "and the destination names the Virtual Server, not the host"
 
 # --- HTTP::uri throws: the event goes without a uri, and keeps the rest -----------
 fire {HTTP::uri}
@@ -177,12 +178,21 @@ assert {[string match {*"httpContext":\{"host":"example.com","uri":"/login?next=
 assert {![string match {*"method":*} [event]]}                   "without the method"
 assert {[string match {*"tlsContext":*} [event]]}                "with the TLS context"
 
-# --- old shape, HTTP::host throws: no destination, everything else intact --------
+# --- old shape, HTTP::host throws: the old shape never reads it ------------------
 fire {HTTP::host} 1
-assert {[llength $::ENQUEUED] == 1}                              "old shape: a host throw still enqueues the event"
-assert {![string match {*"destination":*} [event]]}              "old shape: without a destination"
-assert {[string match {*"httpContext":*} [event]]}               "old shape: with the HTTP context"
-assert {[debugged "*destination cut short*"]}                    "old shape: the cut is logged"
+assert {$::THROWN == 0 && [string match {*"application":\{"id":"/Common/vs_test"\}*} [event]]} \
+    "old shape: a host throw changes nothing, the Virtual Server names the application"
+
+# --- virtual name throws: the event loses only the Virtual Server ------------------
+fire {virtual name}
+assert {[llength $::ENQUEUED] == 1}                              "a Virtual Server name throw still enqueues the event"
+assert {![string match {*"destination":*} [event]]}              "without a destination"
+assert {[string match {*"httpContext":\{"host":"example.com"*} [event]]} "with the HTTP context"
+fire {virtual name} 1
+assert {[llength $::ENQUEUED] == 1}                              "old shape: a Virtual Server name throw still enqueues the event"
+assert {[string match {*"destination":\{"resource":\{"id":"/login"\},"statusCode":404\}*} [event]]} \
+    "old shape: the destination keeps the path"
+assert {![debugged "*cut short*"]}                               "old shape: and no cut is logged"
 
 # --- old shape, HTTP::method throws: no HTTP context at all, the rest intact -----
 fire {HTTP::method} 1
@@ -194,9 +204,23 @@ assert {[string match {*"destination":*} [event]]}               "old shape: and
 # --- old shape, HTTP::path throws: a known rejection (F5 ID 1407885), not a cut --
 fire {HTTP::path} 1
 assert {[llength $::ENQUEUED] == 1}                              "old shape: a path throw still enqueues the event"
-assert {[string match {*"application":{"id":"example.com"}*} [event]]} "old shape: with the host"
+assert {[string match {*"application":{"id":"/Common/vs_test"}*} [event]]} "old shape: with the Virtual Server"
 assert {![string match {*"resource":*} [event]]}                 "old shape: without a resource"
 assert {![debugged "*cut short*"]}                               "old shape: and no cut is logged: the rejection is expected"
+
+# --- old shape, the path's escape throws: the destination keeps the Virtual Server --
+rename _JSON_ESCAPE _JSON_ESCAPE_REAL
+proc _JSON_ESCAPE {value} {
+    if { $value eq "/login" } { throws "_JSON_ESCAPE path" }
+    return [_JSON_ESCAPE_REAL $value]
+}
+fire {_JSON_ESCAPE path} 1
+rename _JSON_ESCAPE ""
+rename _JSON_ESCAPE_REAL _JSON_ESCAPE
+assert {[llength $::ENQUEUED] == 1}                              "old shape: an escape throw on the path still enqueues the event"
+assert {[string match {*"destination":\{"application":\{"id":"/Common/vs_test"\},"statusCode":404\}*} [event]]} \
+    "old shape: the destination keeps the Virtual Server and the status"
+assert {[debugged "*destination cut short*"]}                    "old shape: the cut is logged"
 
 # --- the new shape never calls HTTP::path -------------------------------------------
 fire {HTTP::path}
@@ -255,7 +279,6 @@ assert {[llength $::WARNINGS] == 0}                              "silently: the 
 
 # --- TRAFFIC checks the request against the rule set, after it read it -----------------
 # The stubs stand in for FILTER's procs: what they answer and in what order is the test.
-proc virtual {sub args} { throws "virtual name"; return /Common/vs_test }
 namespace eval HTTP {
     proc respond {args} { throws HTTP::respond; lappend ::RESPONDED $args }
     proc has_responded {} { throws HTTP::has_responded; return [expr { $::RESPONDED ne {} }] }
@@ -343,7 +366,7 @@ assert {$::VP_COUNTED eq {} && $::VP_LOGGED eq {}} "an answered request is not c
 assert {[llength $::REPORTED] == 1 && ![info exists ::ms_traffic_pend]} "the traffic event goes at once, as no version could be read"
 set early_event [lindex $::REPORTED 0 0]
 assert {[string match {*"ipAddress":"203.0.113.7"*} $early_event] && [string match {*"tlsContext":*} $early_event]} "with what was read before the answer"
-foreach field {uri host method headers httpVersion sessionHash resource application} {
+foreach field {uri host method headers httpVersion sessionHash resource} {
     assert {![string match "*\"$field\":*" $early_event]} "and without $field, which is read after it"
 }
 

@@ -1,8 +1,8 @@
 # =============================================================================
 # iRule   : MIDEYE_SHIELD_COMMON
-# Version : 0.9.39
+# Version : 0.9.41
 # Author  : Magnus Sandin, Valitron AB
-# Date    : 2026-11-26
+# Date    : 2026-12-10
 #
 # Purpose
 # -------
@@ -20,63 +20,8 @@
 # =============================================================================
 
 when RULE_INIT {
-    # All Mideye Shield configuration settings are defined here as TCL static
-    # variables in the "static::" namespace, with prefix "MIDEYE_SHIELD_" to
-    # avoid collisions with any other iApp / iRule on the system.
-    #
-    # The __PLACEHOLDER__ tokens below are substituted by the Mideye Shield
-    # iApp implementation block at deployment time with values entered by the
-    # administrator in the iApp presentation form.
-    #
-    # NOTE: The iApp template generator script scans this block to discover
-    # which settings exist. Every variable declared here MUST have a matching
-    # entry in the iApp settings json (variables/labels/presentation) or the
-    # generator will emit a warning.
-
-    # Debug
-    set static::MIDEYE_SHIELD_log_debug              "__log__debug__"
-
-    # API Settings
-    set static::MIDEYE_SHIELD_api_base_url           "__api__base_url__"
-    set static::MIDEYE_SHIELD_api_client_id          "__api__client_id__"
-    set static::MIDEYE_SHIELD_api_client_secret      "__api__client_secret__"
-    set static::MIDEYE_SHIELD_api_scope              "__api__scope__"
-    set static::MIDEYE_SHIELD_api_token_url          "__api__token_url__"
-    set static::MIDEYE_SHIELD_api_timeout            "__api__timeout__"
-    set static::MIDEYE_SHIELD_api_token_safeguard    "__api__token_safeguard__"
-    set static::MIDEYE_SHIELD_api_down_cache_time    "__api__down_cache_time__"
-    set static::MIDEYE_SHIELD_api_retry_after        "__api__retry_after__"
-
-    # Behaviour flags
-    set static::MIDEYE_SHIELD_disabled               "__behaviour__disabled__"
-    set static::MIDEYE_SHIELD_dry_run                "__behaviour__dry_run__"
-    set static::MIDEYE_SHIELD_vpatch_off             "__vpatch__off__"
-    set static::MIDEYE_SHIELD_vpatch_monitor_only    "__vpatch__monitor_only__"
-    set static::MIDEYE_SHIELD_vpatch_virtual_servers "__vpatch__virtual_servers__"
-
-    # Score thresholds and cache TTLs
-    set static::MIDEYE_SHIELD_score_hard_deny        "__score__hard_deny__"
-    set static::MIDEYE_SHIELD_score_warn             "__score__warn__"
-    set static::MIDEYE_SHIELD_score_cache_time       "__score__cache_time__"
-    set static::MIDEYE_SHIELD_login_score_cache_time "__score__login_cache_time__"
-    set static::MIDEYE_SHIELD_score_deny_cache_time  "__score__deny_cache_time__"
-
-    # Pending queue and polling
-    set static::MIDEYE_SHIELD_pending_max            "__pending__max__"
-    set static::MIDEYE_SHIELD_pending_poll_interval  "__pending__poll_interval__"
-
-    # Infrastructure
-    set static::MIDEYE_SHIELD_dns                    "__infra__dns__"
-    set static::MIDEYE_SHIELD_hssr_helper_vs         "__hssr_helper_vs__"
-
-    # Hashing
-    set static::MIDEYE_SHIELD_username_salt          "__hash__username_salt__"
-
-    # Blocked-event reporting
-    set static::MIDEYE_SHIELD_block_enabled          "__block__enabled__"
-    set static::MIDEYE_SHIELD_block_batch_size       "__block__batch_size__"
-    set static::MIDEYE_SHIELD_block_flush_interval   "__block__flush_interval__"
-    set static::MIDEYE_SHIELD_block_max_buffer       "__block__max_buffer__"
+    # The settings and the values the iApp substitutes at deploy time are in
+    # MIDEYE_SHIELD_SETTINGS. This holds this rule's own constants.
 
     # Byte bound on one POST body, shared by both buffers. The batch settings
     # count events, never their size, so a full batch of large events reaches
@@ -87,34 +32,23 @@ when RULE_INIT {
     # Set means REPORT_AUTH_RESULT takes the client context: MIDEYE_SHIELD_APM checks it.
     set static::MIDEYE_SHIELD_signin_context         1
 
-    # Client-fingerprint reporting
-    set static::MIDEYE_SHIELD_traffic_enabled            "__traffic__enabled__"
-    set static::MIDEYE_SHIELD_traffic_blank_query_values "__traffic__blank_query_values__"
-    set static::MIDEYE_SHIELD_traffic_batch_size         "__traffic__batch_size__"
-    set static::MIDEYE_SHIELD_traffic_flush_interval     "__traffic__flush_interval__"
-    set static::MIDEYE_SHIELD_traffic_max_buffer         "__traffic__max_buffer__"
-    set static::MIDEYE_SHIELD_traffic_sensor_id          "__traffic__sensor_id__"
-    set static::MIDEYE_SHIELD_traffic_max_rate           "__traffic__max_rate__"
-    # Not a form field; the iApp resolves it at deploy time.
-    set static::MIDEYE_SHIELD_traffic_device_hostname "__device_hostname__"
-
-    # The template version, stamped by the generator. Sent as the User-Agent
-    # of every call to the API, so the version that runs on a device is known
-    # without asking the device.
-    set static::MIDEYE_SHIELD_iapp_version           "__iapp_version__"
-
-    # The platform, also sent in the User-Agent: the TMOS version, build and
-    # provisioned modules the iApp read when it was configured, and the TMOS
-    # version that runs now. RULE_INIT runs again when TMM starts, so after an
-    # upgrade the last is the new version before any reconfigure. osVersion,
-    # because tmmVersion is the build alone on 21.1.
-    set static::MIDEYE_SHIELD_platform_version       "__platform_version__"
-    set static::MIDEYE_SHIELD_platform_build         "__platform_build__"
-    set static::MIDEYE_SHIELD_platform_modules       "__platform_modules__"
+    # The TMOS version that runs now, also sent in the User-Agent. RULE_INIT
+    # runs again when TMM starts, so after an upgrade it is the new version
+    # before any reconfigure. osVersion, because tmmVersion is the build alone
+    # on 21.1.
     set static::MIDEYE_SHIELD_platform_running       {}
     catch {
         upvar #0 tcl_platform static::tcl_platform
         set static::MIDEYE_SHIELD_platform_running $static::tcl_platform(osVersion)
+    }
+
+    # This unit's hostname, the sensor id when the setting is empty. Read on each
+    # unit, as config sync gives an HA peer the deploying unit's rule text; from
+    # machine, as [info hostname] can keep an old name (F5 ID1124085).
+    set static::MIDEYE_SHIELD_traffic_device_hostname {}
+    catch {
+        upvar #0 tcl_platform static::tcl_platform
+        set static::MIDEYE_SHIELD_traffic_device_hostname $static::tcl_platform(machine)
     }
 
     # Escape map for JSON string values. Every byte outside printable ASCII
@@ -126,33 +60,6 @@ when RULE_INIT {
         if { $c == 8 || $c == 9 || $c == 10 || $c == 12 || $c == 13 } { continue }
         lappend static::MIDEYE_SHIELD_json_map \
             [format %c $c] [format {\u%04x} $c]
-    }
-
-    # Numeric answers are free text. One that is not a whole number at or above
-    # its minimum falls back to the form default here, once, so no comparison
-    # later turns into a string comparison and no division can throw. After
-    # every setting, and caught: an error here must not leave any static above
-    # unset.
-    catch {
-        foreach {name default minimum} {
-            api_timeout             2500  1
-            api_token_safeguard     30    0
-            api_down_cache_time     5     1
-            api_retry_after         30    1
-            score_hard_deny         70    0
-            score_warn              40    0
-            score_cache_time        300   1
-            login_score_cache_time  10    1
-            score_deny_cache_time   3600  1
-            pending_max             10    1
-            pending_poll_interval   100   1
-            traffic_max_rate        30    0
-        } {
-            set value [set static::MIDEYE_SHIELD_$name]
-            if { ![string is integer -strict $value] || $value < $minimum } {
-                set static::MIDEYE_SHIELD_$name $default
-            }
-        }
     }
 
     # Statics survive a rule reload, and RULE_INIT resets only what it sets.
@@ -168,18 +75,6 @@ when RULE_INIT {
     if { [info exists static::MIDEYE_SHIELD_vp_applied] } {
         set static::MIDEYE_SHIELD_vp_idx_until 0
     }
-
-    # Rebuilt on each load, so a Virtual Server unticked at a reconfigure is dropped.
-    catch { unset static::MIDEYE_SHIELD_vpatch_vs }
-    set static::MIDEYE_SHIELD_vpatch_in_use 0
-    catch {
-        foreach vs $static::MIDEYE_SHIELD_vpatch_virtual_servers {
-            if { [string index $vs 0] eq "/" } {
-                set static::MIDEYE_SHIELD_vpatch_vs($vs) 1
-                set static::MIDEYE_SHIELD_vpatch_in_use 1
-            }
-        }
-    }
 }
 
 # ===========================================================================
@@ -191,10 +86,10 @@ when RULE_INIT {
 #
 # Configuration
 # -------------
-# Settings are static:: variables with a "MIDEYE_SHIELD_" prefix, set in
-# RULE_INIT above from __PLACEHOLDER__ tokens the iApp substitutes at deploy
-# time. The settings are read-only after RULE_INIT; the per-TMM state listed
-# under "Per-TMM state" below is written at runtime.
+# Settings are static:: variables with a "MIDEYE_SHIELD_" prefix, set in the
+# RULE_INIT of MIDEYE_SHIELD_SETTINGS from __PLACEHOLDER__ tokens the iApp
+# substitutes at deploy time. The settings are read-only after RULE_INIT; the
+# per-TMM state listed under "Per-TMM state" below is written at runtime.
 #
 #
 # Scoring
@@ -364,10 +259,14 @@ when RULE_INIT {
 #   MIDEYE_SHIELD_tmm_n(<stat>)    Counts not yet added to the stat_ counters
 #   MIDEYE_SHIELD_tmm_score(<ip>)  "<score> <epoch fetched> <epoch copied>"
 #   MIDEYE_SHIELD_tmm_allow_until(<ip>)
-#                                  Last second VALIDATE_CONNECTION allows <ip>,
-#                                  as the connection gives it, without the
-#                                  full check
-#   MIDEYE_SHIELD_tmm_fast_allows  Those allows, not yet added to the counters
+#                                  The repeat-allow shortcut: last second
+#                                  VALIDATE_CONNECTION allows <ip> without the
+#                                  full check. <ip> is as the connection gives
+#                                  it (route domain suffix kept). Only
+#                                  _VALIDATE stores it and clears one address;
+#                                  housekeeping and RULE_INIT empty all of them
+#   MIDEYE_SHIELD_tmm_fast_allows  Repeat-allow shortcut allows, not yet added
+#                                  to the counters
 #   MIDEYE_SHIELD_tmm_bl_empty     1 while the blacklist was empty at housekeeping
 #   MIDEYE_SHIELD_tmm_verdict_logs Verdict lines logged since housekeeping
 #   MIDEYE_SHIELD_tmm_verdict_held Verdict lines held back since housekeeping
@@ -422,405 +321,6 @@ proc _JSON_ESCAPE { value } {
         set value $out
     }
     return $value
-}
-
-# ---------------------------------------------------------------------------
-# proc: _LIMITS
-#
-# "<batch> <interval> <cap>" for this TMM. batch_size and max_buffer are the
-# box's, shared out over its TMMs and rounded up, so the box as a whole
-# buffers what one shared buffer did. The sizes come from free-text iApp
-# fields: each falls back to its default rather than let Tcl compare
-# non-numbers as strings. Worked out once per TMM and setting.
-# ---------------------------------------------------------------------------
-proc _LIMITS { batch_size flush_interval max_buffer } {
-    set K [list $batch_size $flush_interval $max_buffer]
-    if { [info exists static::MIDEYE_SHIELD_tmm_lim($K)] } { return $static::MIDEYE_SHIELD_tmm_lim($K) }
-
-    # TMM::cmp_count is a whole number from 1; without it, the box's figures.
-    set C 1
-    catch { set C [TMM::cmp_count] }
-    set L [list]
-    foreach V $K D {1000 10 5000} S [list $C 1 $C] {
-        if { ![string is integer -strict $V] || $V < 1 } { set V $D }
-        lappend L [expr { ($V + $S - 1) / $S }]
-    }
-
-    # A batch size above the buffer cap could never be reached.
-    if { [lindex $L 0] > [lindex $L 2] } { set L [lreplace $L 0 0 [lindex $L 2]] }
-    return [set static::MIDEYE_SHIELD_tmm_lim($K) $L]
-}
-
-# ---------------------------------------------------------------------------
-# proc: _HELD
-#
-# Whether this TMM's flush lock or backoff ("key") for buffer "sub", or the
-# sign-in report pause ("signin" "pause"), still holds. Each is the second it
-# ends, at most ttl seconds ahead: one further ahead was set before the clock
-# stepped back, and counts as expired.
-# ---------------------------------------------------------------------------
-proc _HELD { sub key ttl } {
-    if { ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,$key)] } { return 0 }
-    set LEFT [expr { $static::MIDEYE_SHIELD_tmm_buf($sub,$key) - [clock seconds] }]
-    return [expr { $LEFT > 0 && $LEFT <= $ttl }]
-}
-
-# ---------------------------------------------------------------------------
-# proc: _BUFFER_EVENT
-#
-# Append one event (a JSON object string) to this TMM's buffer "sub". When
-# the buffer is full the event is dropped and counted. Sizing comes as
-# arguments so each caller owns its own buffer.
-#
-# The buffer is static:: variables, one copy per TMM, so buffering waits for
-# no other TMM. Nothing can suspend this event between numbering an event and
-# storing it, so the buffer has no gaps.
-#
-# Returns "<number> <due>": the event's number, 0 when it was dropped, and 1
-# when a deferring caller must stop deferring. Call through _ENQUEUE_EVENT or
-# _ENQUEUE_EVENT_DEFERRED; TRAFFIC's _DRAIN_SHARED_BUFFER also calls it
-# directly and reads that "<number> <due>" result: keep its shape.
-# ---------------------------------------------------------------------------
-proc _BUFFER_EVENT { sub event_json batch_size flush_interval max_buffer } {
-    scan [call /__partition__/MIDEYE_SHIELD_COMMON::_LIMITS $batch_size $flush_interval $max_buffer] \
-        "%d %d %d" N T MAXBUF
-    set NOW [clock seconds]
-
-    # Tcl 8.4's incr does not create a variable.
-    if { ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,seq)] } {
-        set static::MIDEYE_SHIELD_tmm_buf($sub,seq)     0
-        set static::MIDEYE_SHIELD_tmm_buf($sub,cursor)  0
-        set static::MIDEYE_SHIELD_tmm_buf($sub,dropped) 0
-    }
-    set SEQ      $static::MIDEYE_SHIELD_tmm_buf($sub,seq)
-    set BUFFERED [expr { $SEQ - $static::MIDEYE_SHIELD_tmm_buf($sub,cursor) }]
-
-    # Drop the event but still fall through to the flush trigger. Returning
-    # early would leave a full buffer nothing can ever drain.
-    if { $BUFFERED >= $MAXBUF } {
-        incr static::MIDEYE_SHIELD_tmm_buf($sub,dropped)
-        set SEQ 0
-    } else {
-        set static::MIDEYE_SHIELD_tmm_buf($sub,seq) [incr SEQ]
-        set static::MIDEYE_SHIELD_tmm_evt($sub,$SEQ) $event_json
-        incr BUFFERED
-        # When the oldest buffered event arrived.
-        if { ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,first)] } {
-            set static::MIDEYE_SHIELD_tmm_buf($sub,first) $NOW
-        }
-    }
-
-    # Stop deferring on a backlog: twice the batch size, leaving a deferring
-    # caller room to pass it and wait for a close, and never past half the cap,
-    # which a raised cap would put out of reach. A close takes the buffer
-    # within T of the last flush. An event still here at 2T has no close
-    # coming (keep-alive, websocket, HTTP/2), so flush inline, as for one the
-    # clock has since stepped back past.
-    set BACKSTOP [expr { $N * 2 }]
-    if { $BACKSTOP > $MAXBUF / 2 } { set BACKSTOP [expr { $MAXBUF / 2 }] }
-    set DUE [expr { $BUFFERED >= $BACKSTOP || ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,first)]
-        || $NOW - $static::MIDEYE_SHIELD_tmm_buf($sub,first) >= $T * 2
-        || $static::MIDEYE_SHIELD_tmm_buf($sub,first) > $NOW }]
-
-    # Nothing is due while nothing can be sent. Without this every request of
-    # an outage would walk into the flush to be turned away at its gate.
-    if { $DUE && [call /__partition__/MIDEYE_SHIELD_COMMON::_HELD $sub "backoff" 60] } { set DUE 0 }
-    return "$SEQ $DUE"
-}
-
-# ---------------------------------------------------------------------------
-# proc: _DROP_BUFFERED
-#
-# Drop event number "seq" from this TMM's buffer "sub" if it is still
-# buffered, and count it in stat_traffic_orphans_dropped. Returns 1 when it
-# dropped one, else 0. The slot keeps its number and holds "", which
-# _FLUSH_EVENTS skips: the numbers, the cursor and what _IS_DUE counts stay as
-# they were. Nothing here can suspend the event.
-# ---------------------------------------------------------------------------
-proc _DROP_BUFFERED { sub seq } {
-    if { ![string is integer -strict $seq] || ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,cursor)] } { return 0 }
-    if { $seq <= $static::MIDEYE_SHIELD_tmm_buf($sub,cursor) } { return 0 }
-    if { ![info exists static::MIDEYE_SHIELD_tmm_evt($sub,$seq)] || $static::MIDEYE_SHIELD_tmm_evt($sub,$seq) eq "" } { return 0 }
-    set static::MIDEYE_SHIELD_tmm_evt($sub,$seq) ""
-    if { [info exists static::MIDEYE_SHIELD_tmm_n(stat_traffic_orphans_dropped)] } {
-        incr static::MIDEYE_SHIELD_tmm_n(stat_traffic_orphans_dropped)
-    } else {
-        set static::MIDEYE_SHIELD_tmm_n(stat_traffic_orphans_dropped) 1
-    }
-    return 1
-}
-
-# ---------------------------------------------------------------------------
-# proc: _ENQUEUE_EVENT
-#
-# Buffer one event and POST the batch if it is due. There is no timer, so the
-# time trigger fires on the next event rather than on its own.
-# ---------------------------------------------------------------------------
-proc _ENQUEUE_EVENT { sub event_json batch_size flush_interval max_buffer } {
-    call /__partition__/MIDEYE_SHIELD_COMMON::_BUFFER_EVENT $sub $event_json \
-        $batch_size $flush_interval $max_buffer
-
-    call /__partition__/MIDEYE_SHIELD_COMMON::_FLUSH_IF_DUE $sub \
-        $batch_size $flush_interval $max_buffer
-}
-
-# ---------------------------------------------------------------------------
-# proc: _ENQUEUE_EVENT_DEFERRED
-#
-# Buffer one event and leave the POST to the caller's CLIENT_CLOSED, which
-# keeps the synchronous sideband wait off a request. Deferring stops when the
-# close path falls behind - see the two triggers in _BUFFER_EVENT - and that
-# costs what _ENQUEUE_EVENT has always cost.
-#
-# Returns the event's number from _BUFFER_EVENT, and what _FLUSH_IF_DUE
-# returned if this flushed. A COMMON before 0.9.26 returns "".
-# ---------------------------------------------------------------------------
-proc _ENQUEUE_EVENT_DEFERRED { sub event_json batch_size flush_interval max_buffer } {
-    set R [call /__partition__/MIDEYE_SHIELD_COMMON::_BUFFER_EVENT $sub $event_json \
-        $batch_size $flush_interval $max_buffer]
-    list [lindex $R 0] [if { [lindex $R 1] } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::_FLUSH_IF_DUE $sub $batch_size $flush_interval $max_buffer
-    }]
-}
-
-# ---------------------------------------------------------------------------
-# proc: _IS_DUE
-#
-# Whether this TMM's buffer "sub" has reached batch_size events, or its last
-# flush was flush_interval ago. Timed from the last flush, not the oldest
-# event: no timer runs between connections, so an event that waited for
-# a later close would be lost when none came. A lone event after a quiet spell
-# leaves with its own close, and flushes stay at most one per interval.
-#
-# The only definition of "due", so the inline and deferred paths cannot drift
-# apart.
-# ---------------------------------------------------------------------------
-proc _IS_DUE { sub batch_size flush_interval max_buffer } {
-    # The common case for a closing connection that reported nothing, so leave
-    # before doing any more work.
-    if { ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,seq)] } { return 0 }
-    set BUFFERED [expr { $static::MIDEYE_SHIELD_tmm_buf($sub,seq) - $static::MIDEYE_SHIELD_tmm_buf($sub,cursor) }]
-    if { $BUFFERED < 1 } { return 0 }
-
-    # No clock but events: a flush left a remainder (byte cap, or no token).
-    # A last flush in the future means the clock has stepped back since.
-    if { ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,first)] || ![info exists static::MIDEYE_SHIELD_tmm_buf($sub,last)] } {
-        return 1
-    }
-    scan [call /__partition__/MIDEYE_SHIELD_COMMON::_LIMITS $batch_size $flush_interval $max_buffer] \
-        "%d %d %d" N T MAXBUF
-    set LAST $static::MIDEYE_SHIELD_tmm_buf($sub,last)
-    set NOW  [clock seconds]
-    return [expr { $BUFFERED >= $N || $NOW - $LAST >= $T || $LAST > $NOW }]
-}
-
-# ---------------------------------------------------------------------------
-# proc: _FLUSH_IF_DUE
-#
-# Flush this TMM's buffer "sub" when _IS_DUE says so. Returns what
-# _FLUSH_EVENTS returned, or "".
-# ---------------------------------------------------------------------------
-proc _FLUSH_IF_DUE { sub batch_size flush_interval max_buffer } {
-    if { [call /__partition__/MIDEYE_SHIELD_COMMON::_IS_DUE $sub $batch_size $flush_interval $max_buffer] } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::_FLUSH_EVENTS $sub
-    }
-}
-
-# ---------------------------------------------------------------------------
-# proc: _RELEASE_FLUSH_LOCK
-#
-# Release the flush lock only if we still hold it. A flusher that overran
-# its lock TTL has already been replaced and must not free the new holder's
-# lock.
-# ---------------------------------------------------------------------------
-proc _RELEASE_FLUSH_LOCK { sub ticket } {
-    if { [info exists static::MIDEYE_SHIELD_tmm_buf($sub,lock)] && $static::MIDEYE_SHIELD_tmm_buf($sub,lock) == $ticket } {
-        unset static::MIDEYE_SHIELD_tmm_buf($sub,lock)
-    }
-}
-
-# ---------------------------------------------------------------------------
-# proc: _BACK_OFF
-#
-# Pause flushing for api_retry_after seconds, at most 60, and return that
-# number. Not _MARK_API_DOWN: a reporting failure must never stop scoring.
-# ---------------------------------------------------------------------------
-proc _BACK_OFF { sub } {
-    set RETRY $static::MIDEYE_SHIELD_api_retry_after
-    if { ![string is integer -strict $RETRY] || $RETRY < 1 } { set RETRY 30 }
-    if { $RETRY > 60 } { set RETRY 60 }
-    set static::MIDEYE_SHIELD_tmm_buf($sub,backoff) [expr { [clock seconds] + $RETRY }]
-    return $RETRY
-}
-
-# ---------------------------------------------------------------------------
-# proc: _FLUSH_EVENTS
-#
-# Collect this TMM's buffered events into one {"events":[...]} body and POST
-# it once over HSSR, stopping at 1000 events (the Shield API per request cap)
-# or max_batch_bytes, whichever comes first. The POST suspends this event and
-# other closes on the TMM run meanwhile, so a lock keeps one flush at a time,
-# and batches leave in order.
-#
-# Fire and forget: a failed POST drops the batch, logs a warning and backs
-# off. A missing API token backs off too, but keeps the batch.
-#
-# Returns "<accepted> <first> <last>": the numbers of the events it took, and
-# 1 when the API accepted them. "" when it took none.
-# ---------------------------------------------------------------------------
-proc _FLUSH_EVENTS { sub } {
-    # Without this gate an outage would cost one doomed attempt per due caller,
-    # each stalling up to api_timeout.
-    if { [call /__partition__/MIDEYE_SHIELD_COMMON::_HELD $sub "backoff" 60] } { return "" }
-
-    # The token wait and the POST each take up to api_timeout.
-    set LOCK_TTL [expr { int($static::MIDEYE_SHIELD_api_timeout * 2 / 1000) + 5 }]
-    if { [call /__partition__/MIDEYE_SHIELD_COMMON::_HELD $sub "lock" $LOCK_TTL] } { return "" }
-
-    # The lock is the second it ends: one that ended can only be taken later,
-    # so a successor's never equals it.
-    set NOW    [clock seconds]
-    set TICKET [expr { $NOW + $LOCK_TTL }]
-    set static::MIDEYE_SHIELD_tmm_buf($sub,lock) $TICKET
-
-    # Restart the clock; whatever this flush leaves behind reads as overdue.
-    unset -nocomplain static::MIDEYE_SHIELD_tmm_buf($sub,first)
-    set static::MIDEYE_SHIELD_tmm_buf($sub,last) $NOW
-
-    # Everything below destroys the events, so with no token give up here
-    # and leave the buffer intact for the next flush.
-    set TOKEN ""
-    if { [catch { set TOKEN [call /__partition__/MIDEYE_SHIELD_COMMON::_GET_VALID_TOKEN] } ERR] } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: token lookup failed -> $ERR"
-        set TOKEN ""
-    }
-
-    if { $TOKEN eq "" } {
-        set RETRY [call /__partition__/MIDEYE_SHIELD_COMMON::_BACK_OFF $sub]
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: no valid API token, keeping buffered event(s) and backing off ${RETRY}s"
-        call /__partition__/MIDEYE_SHIELD_COMMON::_RELEASE_FLUSH_LOCK $sub $TICKET
-        return ""
-    }
-
-    set CURSOR $static::MIDEYE_SHIELD_tmm_buf($sub,cursor)
-    set END    $static::MIDEYE_SHIELD_tmm_buf($sub,seq)
-    if { $END - $CURSOR > 1000 } {
-        set END [expr { $CURSOR + 1000 }]
-    }
-
-    set MAXBYTES $static::MIDEYE_SHIELD_max_batch_bytes
-
-    # A non-numeric value would throw below and abort the caller's event.
-    if { ![string is integer -strict $MAXBYTES] || $MAXBYTES < 1 } { set MAXBYTES 921600 }
-
-    # Stop early once the body would outgrow MAXBYTES. What is left keeps its
-    # place for the next flush, so the cursor tracks what was taken rather than
-    # what was offered.
-    set EVENTS [list]
-    set BYTES  0
-    set EMPTY  0
-    for { set I [expr { $CURSOR + 1 }] } { $I <= $END } { incr I } {
-        if { [info exists static::MIDEYE_SHIELD_tmm_evt($sub,$I)] && $static::MIDEYE_SHIELD_tmm_evt($sub,$I) eq "" } {
-            # Dropped by _DROP_BUFFERED: nothing to send; it keeps its number.
-            unset static::MIDEYE_SHIELD_tmm_evt($sub,$I)
-        } elseif { [info exists static::MIDEYE_SHIELD_tmm_evt($sub,$I)] } {
-            set EVENT $static::MIDEYE_SHIELD_tmm_evt($sub,$I)
-            # This event plus the comma the join puts before it.
-            set SIZE [expr { [string length $EVENT] + 1 }]
-
-            # One event over the cap on its own still goes, or it would block
-            # the cursor behind it for as long as it lives.
-            if { [llength $EVENTS] > 0 && $BYTES + $SIZE > $MAXBYTES } { break }
-
-            lappend EVENTS $EVENT
-            incr BYTES $SIZE
-            unset static::MIDEYE_SHIELD_tmm_evt($sub,$I)
-        } else {
-            # Every number is stored as it is taken, so this is not expected:
-            # counted all the same, so a gap cannot pass for no loss.
-            incr EMPTY
-        }
-        set static::MIDEYE_SHIELD_tmm_buf($sub,cursor) $I
-    }
-
-    # An event buffered while the token wait suspended this flush set the clock again.
-    unset -nocomplain static::MIDEYE_SHIELD_tmm_buf($sub,first)
-
-    # Report drops here so the warning is rate limited to once per flush. The
-    # log line names the TMM.
-    set DROPPED $static::MIDEYE_SHIELD_tmm_buf($sub,dropped)
-    if { $DROPPED > 0 } {
-        set static::MIDEYE_SHIELD_tmm_buf($sub,dropped) 0
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: buffer full, dropped $DROPPED event(s) since the last flush"
-    }
-    if { $EMPTY > 0 } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: $EMPTY event slot(s) empty at flush"
-    }
-
-    if { [llength $EVENTS] == 0 } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::_RELEASE_FLUSH_LOCK $sub $TICKET
-        return ""
-    }
-
-    # Read it now: a flush that runs during the POST moves the cursor on.
-    set LAST $static::MIDEYE_SHIELD_tmm_buf($sub,cursor)
-
-    # The response body only tells a 422 for an unknown field from other 422s; empty means not known.
-    set RESP_BODY ""
-    # The batch is already consumed, so a failure can only be logged. Silence
-    # here would make a rejecting API look like an iApp seeing no traffic.
-    set FAILURE ""
-    # A throw before the assignment must leave the failure branch a value to read.
-    set STATUS ""
-    if { [catch {
-        set BODY "\{\"events\":\[[join $EVENTS ,]\]\}"
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "$sub: flushing [llength $EVENTS] event(s) to /ips/events"
-
-        set BASE_URL $static::MIDEYE_SHIELD_api_base_url
-        # The API drops a batch whose content it has seen: this key, from this TMM's clock, a random number and the batch's numbers, keeps equal batches apart.
-        set EXTRA [list]
-        catch {
-            set UNIT ""
-            # The command name is in a variable, so an unknown command cannot refuse the rule at attach time.
-            set CMD TMM::cmp_unit
-            catch { set UNIT [$CMD] }
-            binary scan [sha256 "$sub $UNIT [call /__partition__/MIDEYE_SHIELD_COMMON::_SENSOR_ID] [clock clicks] [expr { int(rand() * 1000000000) }] [expr { $CURSOR + 1 }] $LAST"] H32 KH
-            set EXTRA [list Idempotency-Key "events-$KH"]
-        }
-        call /__partition__/MIDEYE_SHIELD_COMMON::_BUILD_HSSR_ARGS ARGS "POST" "${BASE_URL}/ips/events" $TOKEN $EXTRA
-        lappend ARGS \
-            -body    $BODY \
-            -type    "application/json" \
-            -rbody   RESP_BODY
-        set STATUS [call __hssr_irule__::http_req $ARGS]
-        call /__partition__/MIDEYE_SHIELD_COMMON::_FORGET_TOKEN_ON_401 $STATUS
-        if { ![string match "2*" $STATUS] } {
-            set FAILURE "status '$STATUS'"
-        }
-    } ERR] } {
-        set FAILURE $ERR
-    }
-
-    if { $FAILURE ne "" } {
-        # The blocks buffer has no old shape. -excl: a later 422 must not extend the lifetime.
-        if { $STATUS eq "422" && $sub eq "MIDEYE_SHIELD_TRAFFIC" } {
-            if { [regexp {"type"\s*:\s*"extra_forbidden"} $RESP_BODY] } {
-                table set -excl "MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE" 1 indefinite 86400
-                call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: the API named an unknown field; old event shape for 24 hours from the first 422; buffered events can fail too"
-            } elseif { $RESP_BODY eq "" } {
-                # No body to read: not known, so the hour of the earlier behaviour.
-                table set -excl "MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE" 1 indefinite 3600
-                call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: the 422 had no readable body; old event shape for an hour from the first 422; buffered events can fail too"
-            } else {
-                call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: the 422 names no unknown field; the event shape stays -> '[string range $RESP_BODY 0 199]'"
-            }
-        }
-        set PAUSE [call /__partition__/MIDEYE_SHIELD_COMMON::_BACK_OFF $sub]
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$sub: dropped [llength $EVENTS] event(s) -> $FAILURE; backing off ${PAUSE}s"
-    }
-
-    call /__partition__/MIDEYE_SHIELD_COMMON::_RELEASE_FLUSH_LOCK $sub $TICKET
-    return "[expr { $FAILURE eq "" }] [expr { $CURSOR + 1 }] $LAST"
 }
 
 # ---------------------------------------------------------------------------
@@ -882,7 +382,7 @@ proc _LOG_COMMON {level msg {noname false}} {
         set chunk [string range $msg $start [expr {$end - 1}]]
 
         if {$start == 0} {
-            set msgtolog "$prefix$chunk"
+            set msgtolog "v__iapp_version__ $prefix$chunk"
         } else {
             set msgtolog "$chunk"
         }
@@ -896,7 +396,11 @@ proc _LOG_COMMON {level msg {noname false}} {
         }
 
         if {$prefix != ""} {
-            catch {ACCESS::log accesscontrol.$level $chunk}
+            if {$start == 0} {
+                catch {ACCESS::log accesscontrol.$level "v__iapp_version__ $chunk"}
+            } else {
+                catch {ACCESS::log accesscontrol.$level $chunk}
+            }
         }
 
         # Move to the next chunk
@@ -1090,7 +594,8 @@ proc _HOUSEKEEP { now } {
         call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "$HELD log lines about denied or warn-band connections were held back: a TMM logs at most 10 a second"
     }
 
-    # A fast allow counts as the full check it repeats would have.
+    # An allow by the repeat-allow shortcut counts as the full check it skips
+    # would have counted.
     if { $FAST > 0 } {
         lappend COUNTS stat_requests $FAST stat_cache_hits $FAST stat_allowed_score $FAST
     }
@@ -1109,7 +614,7 @@ proc _HOUSEKEEP { now } {
     }
 
     # Last, with the other table work. It reads only this TMM's buffer.
-    set static::MIDEYE_SHIELD_tmm_close_due [call /__partition__/MIDEYE_SHIELD_COMMON::_IS_DUE "MIDEYE_SHIELD_BLOCKS" \
+    set static::MIDEYE_SHIELD_tmm_close_due [call /__partition__/MIDEYE_SHIELD_EVENT_BUFFER::_IS_DUE "MIDEYE_SHIELD_BLOCKS" \
         $static::MIDEYE_SHIELD_block_batch_size \
         $static::MIDEYE_SHIELD_block_flush_interval \
         $static::MIDEYE_SHIELD_block_max_buffer]
@@ -1534,8 +1039,8 @@ proc _BUILD_HSSR_ARGS { var_name method uri {token ""} {extra_headers {}} } {
 # proc: _SENSOR_ID
 #
 # The identity this device reports under: the sensor id setting, else the
-# hostname the iApp resolved at deploy time, else the runtime hostname. Empty
-# only when all three are.
+# hostname RULE_INIT read on this unit, else the runtime hostname. Empty only
+# when all three are.
 # ---------------------------------------------------------------------------
 proc _SENSOR_ID {} {
     set sid $static::MIDEYE_SHIELD_traffic_sensor_id
@@ -1543,7 +1048,7 @@ proc _SENSOR_ID {} {
         set sid $static::MIDEYE_SHIELD_traffic_device_hostname
     }
     if { $sid eq "" } {
-        # The iApp's deploy-time hostname lookup can come up empty.
+        # RULE_INIT's read can come up empty.
         catch { set sid [info hostname] }
     }
     return $sid
@@ -1585,7 +1090,7 @@ proc _PLATFORM_VERSION { configured build running } {
 # Shield keeps.
 # ---------------------------------------------------------------------------
 proc _USER_AGENT {} {
-    set UA "MideyeShield-iApp/$static::MIDEYE_SHIELD_iapp_version"
+    set UA "MideyeShield-iApp/__iapp_version__"
     set SID [string range [call /__partition__/MIDEYE_SHIELD_COMMON::_SENSOR_ID] 0 127]
     regsub -all {[^A-Za-z0-9._:@/ -]} $SID "" SID
     set SID [string trim $SID]
@@ -1746,7 +1251,7 @@ proc _FETCH_TOKEN {} {
         -rbody RESP_BODY
 
     if { [catch { set STATUS [call __hssr_irule__::http_req $ARGS] } ERR] } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Token request failed -> '$ERR'"
+        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Token request failed -> '[call /__partition__/MIDEYE_SHIELD_COMMON::_HSSR_FAILURE_TEXT $ERR]'"
         return ""
     }
     if { $STATUS ne "200" } {
@@ -1784,6 +1289,21 @@ proc _FETCH_TOKEN {} {
 }
 
 # ---------------------------------------------------------------------------
+# proc: _HSSR_FAILURE_TEXT
+#
+# HSSR reads $sts in its connect-failure message, and connect to a path that
+# names no Virtual Server raises before it sets -status sts (measured, TMOS
+# 21.1). Turns that error into a sentence naming the helper; any other error
+# is returned as it is.
+# ---------------------------------------------------------------------------
+proc _HSSR_FAILURE_TEXT { err } {
+    if { [string match {can't read "sts"*} $err] } {
+        return "the connect to HSSR helper Virtual Server $static::MIDEYE_SHIELD_hssr_helper_vs failed: check that it exists (HSSR iRule __hssr_irule__)"
+    }
+    return $err
+}
+
+# ---------------------------------------------------------------------------
 # proc: _SCORE_FROM_API
 #
 # One GET /ips/<ip>. Returns riskScore.overall from the response, or "" on
@@ -1804,7 +1324,7 @@ proc _SCORE_FROM_API { client_ip } {
         -rbody   RESP_BODY
 
     if { [catch { set STATUS [call __hssr_irule__::http_req $ARGS] } ERR] } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Score request for '$client_ip' failed -> '$ERR'"
+        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Score request for '$client_ip' failed -> '[call /__partition__/MIDEYE_SHIELD_COMMON::_HSSR_FAILURE_TEXT $ERR]'"
         return ""
     }
     call /__partition__/MIDEYE_SHIELD_COMMON::_FORGET_TOKEN_ON_401 $STATUS
@@ -1816,6 +1336,7 @@ proc _SCORE_FROM_API { client_ip } {
         call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Score response for '$client_ip' has no riskScore.overall -> '[string range $RESP_BODY 0 199]'"
         return ""
     }
+    if { $static::MIDEYE_SHIELD_log_debug == 1 } { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "The API scored '$client_ip' at '$SCORE'" }
     return $SCORE
 }
 
@@ -1892,6 +1413,7 @@ proc _FETCH_IP_SCORE { client_ip max_age {now ""} } {
         }
     }
     incr static::MIDEYE_SHIELD_tmm_n(stat_cache_misses)
+    if { $static::MIDEYE_SHIELD_log_debug == 1 } { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "No cached score for '$client_ip', asking the API" }
 
     if { [call /__partition__/MIDEYE_SHIELD_COMMON::_IS_API_DOWN] } {
         incr static::MIDEYE_SHIELD_tmm_n(stat_api_fail)
@@ -2041,7 +1563,7 @@ proc _REPORT_BLOCK { client_ip enforced_name } {
         append J ",\"name\":\"[call /__partition__/MIDEYE_SHIELD_COMMON::_JSON_ESCAPE $enforced_name]\""
         append J ",\"type\":\"irule\",\"provider\":\"f5_bigip\"\}\}\}"
 
-        call /__partition__/MIDEYE_SHIELD_COMMON::_ENQUEUE_EVENT "MIDEYE_SHIELD_BLOCKS" $J \
+        call /__partition__/MIDEYE_SHIELD_EVENT_BUFFER::_ENQUEUE_EVENT "MIDEYE_SHIELD_BLOCKS" $J \
             $static::MIDEYE_SHIELD_block_batch_size \
             $static::MIDEYE_SHIELD_block_flush_interval \
             $static::MIDEYE_SHIELD_block_max_buffer
@@ -2054,14 +1576,20 @@ proc _REPORT_BLOCK { client_ip enforced_name } {
 # proc: _VALIDATE
 #
 # Shared by VALIDATE_CONNECTION and VALIDATE_LOGIN, which differ in how old a
-# cached score they accept (max_age, seconds). VALIDATE_CONNECTION also passes
-# fast_key, the address as the connection gives it: an allow on a score below
-# the warn band is then kept under it, for VALIDATE_CONNECTION to repeat.
+# cached score they accept (max_age, seconds).
+#
+# remember_allow_as switches on the repeat-allow shortcut, so that repeat
+# connections from an allowed address skip this check. Empty (VALIDATE_LOGIN):
+# store nothing. Otherwise it is the key to store the end time under: the
+# address as the connection gives it, route domain suffix kept (10.0.0.1%2).
+# client_ip cannot be the key: it is stripped of that suffix before scoring.
+# An allow on a score below the warn threshold stores the end time; a score at
+# or above it clears it.
 #
 # Returns 1 to allow, 0 to reject. Every path without a verdict allows:
 # Shield fails open.
 # ---------------------------------------------------------------------------
-proc _VALIDATE { client_ip max_age {fast_key ""} } {
+proc _VALIDATE { client_ip max_age {remember_allow_as ""} } {
     # "!=", not ">": a clock stepped back must not stop housekeeping.
     set NOW [clock seconds]
     if { ![info exists static::MIDEYE_SHIELD_tmm_second] || $NOW != $static::MIDEYE_SHIELD_tmm_second } {
@@ -2070,6 +1598,7 @@ proc _VALIDATE { client_ip max_age {fast_key ""} } {
     incr static::MIDEYE_SHIELD_tmm_n(stat_requests)
 
     if { $static::MIDEYE_SHIELD_disabled == "1" } {
+        if { $static::MIDEYE_SHIELD_log_debug == 1 } { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "Allowing '$client_ip': the check is disabled" }
         return 1
     }
 
@@ -2092,6 +1621,7 @@ proc _VALIDATE { client_ip max_age {fast_key ""} } {
 
     if { [class match $client_ip equals /__base_partition__/MIDEYE_SHIELD_WHITELIST] } {
         incr static::MIDEYE_SHIELD_tmm_n(stat_whitelisted)
+        if { $static::MIDEYE_SHIELD_log_debug == 1 } { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "Allowing '$client_ip': it is on the whitelist" }
         return 1
     }
 
@@ -2119,7 +1649,7 @@ proc _VALIDATE { client_ip max_age {fast_key ""} } {
     # A login on this TMM can copy a fresher score while the address has an
     # allow: a deny or a warning ends it, so every check after this one sees it.
     if { $SCORE >= $static::MIDEYE_SHIELD_score_hard_deny } {
-        catch { unset static::MIDEYE_SHIELD_tmm_allow_until($fast_key) }
+        catch { unset static::MIDEYE_SHIELD_tmm_allow_until($remember_allow_as) }
         incr static::MIDEYE_SHIELD_tmm_n(stat_blocked)
         if { $DRY_RUN == "1" } {
             call /__partition__/MIDEYE_SHIELD_COMMON::_LOG_VERDICT warning "DRY RUN - Would have denied '$client_ip' due to high score of '$SCORE'"
@@ -2132,9 +1662,9 @@ proc _VALIDATE { client_ip max_age {fast_key ""} } {
 
     incr static::MIDEYE_SHIELD_tmm_n(stat_allowed_score)
     if { $SCORE >= $static::MIDEYE_SHIELD_score_warn } {
-        catch { unset static::MIDEYE_SHIELD_tmm_allow_until($fast_key) }
+        catch { unset static::MIDEYE_SHIELD_tmm_allow_until($remember_allow_as) }
         call /__partition__/MIDEYE_SHIELD_COMMON::_LOG_VERDICT warning "WARNING '$client_ip' score '$SCORE' is inside the warn band"
-    } elseif { $fast_key ne "" && [info exists static::MIDEYE_SHIELD_tmm_score($client_ip)] } {
+    } elseif { $remember_allow_as ne "" && [info exists static::MIDEYE_SHIELD_tmm_score($client_ip)] } {
         # Until the copy would be read again, as _FETCH_IP_SCORE judges it: this
         # check gives the same verdict until then. A score the API just answered
         # has no copy yet; the next check makes one.
@@ -2143,8 +1673,9 @@ proc _VALIDATE { client_ip max_age {fast_key ""} } {
         if { $FETCHED + $max_age < $UNTIL } {
             set UNTIL [expr { $FETCHED + $max_age }]
         }
-        set static::MIDEYE_SHIELD_tmm_allow_until($fast_key) $UNTIL
+        set static::MIDEYE_SHIELD_tmm_allow_until($remember_allow_as) $UNTIL
     }
+    if { $static::MIDEYE_SHIELD_log_debug == 1 } { call /__partition__/MIDEYE_SHIELD_COMMON::LOG_DEBUG "Allowing '$client_ip' with score '$SCORE'" }
     return 1
 }
 
@@ -2226,10 +1757,11 @@ proc LOG_FAIL_OPEN { where err } {
 # Validate an IP at the TCP connection level, accepting a cached score up to
 # score_cache_time seconds old.
 #
-# The fast path repeats an allow _VALIDATE kept for this address, without the
-# full check, until the allow's last second. Only in the second of this TMM's
-# housekeeping, so that still runs once a second; only while the blacklist is
-# empty; and only with debug logging off, which logs every check.
+# The repeat-allow shortcut allows a new connection from an address _VALIDATE
+# allowed a moment ago, without the full check, until the end time stored in
+# tmm_allow_until. It applies only in the second of this TMM's housekeeping,
+# so that still runs once a second; only while the blacklist is empty; and
+# only with debug logging off, which logs every check.
 #
 # Returns 1 to allow, 0 to reject. MIDEYE_SHIELD_CONNECTION shows the call,
 # and the catch that keeps an error from refusing the connection.
@@ -2293,7 +1825,7 @@ proc REPORT_AUTH_RESULT { client_ip { reported_by "" } { client_tls {} } } {
 
         if { $reason eq "" } {
             call /__partition__/MIDEYE_SHIELD_COMMON::LOG_INFO "session.custom.shield.reason is not set, so no result is reported for '$client_ip'"
-        } elseif { [call /__partition__/MIDEYE_SHIELD_COMMON::_HELD "signin" "pause" $static::MIDEYE_SHIELD_api_down_cache_time] } {
+        } elseif { [call /__partition__/MIDEYE_SHIELD_EVENT_BUFFER::_HELD "signin" "pause" $static::MIDEYE_SHIELD_api_down_cache_time] } {
             if { [info exists static::MIDEYE_SHIELD_tmm_n(stat_signin_reports_skipped)] } {
                 incr static::MIDEYE_SHIELD_tmm_n(stat_signin_reports_skipped)
             } else {
@@ -2381,7 +1913,7 @@ proc REPORT_AUTH_RESULT { client_ip { reported_by "" } { client_tls {} } } {
             }
         }
     } ERR] } {
-        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Unable to report the result for '$client_ip' -> '$ERR'"
+        call /__partition__/MIDEYE_SHIELD_COMMON::LOG_WARNING "Unable to report the result for '$client_ip' -> '[call /__partition__/MIDEYE_SHIELD_COMMON::_HSSR_FAILURE_TEXT $ERR]'"
     }
 }
 
@@ -2427,14 +1959,15 @@ proc _CIPHER_SUITE_MEMBER {} {
 # proc: _SIGNIN_CONTEXT
 #
 # The client context of a sign-in event, as members to append to the event
-# object (tlsContext, tcpContext, sessionHash, httpContext), or "" when nothing
+# object (tlsContext, tcpContext, sessionHash, httpContext, destination), or "" when nothing
 # is known or the API rejected the context within the last hour. Values and
 # formats are those of the traffic event: the TLS values come from
 # MIDEYE_SHIELD_TRAFFIC's connection variables (client_tls = {ja4 ja3 version
 # alpn}, "" where the variable is missing), the cipher from SSL::cipher, the TTL
 # from IP::ttl (a decimal in range), the session key from a hash of the access
 # session ID and the User-Agent from the access session,
-# which Edge Client does not set (F5 bug ID936061). A value that is missing is
+# which Edge Client does not set (F5 bug ID936061). The destination names the
+# Virtual Server, cut as in the traffic event. A value that is missing is
 # left out, never faked. Each part has its own catch: an error loses that
 # part, not the sign-in.
 # ---------------------------------------------------------------------------
@@ -2443,6 +1976,7 @@ proc _SIGNIN_CONTEXT { client_tls } {
     set TCP ""
     set SESSION ""
     set HTTP ""
+    set DEST ""
     catch {
         set TP [list]
         set JA4 [lindex $client_tls 0]
@@ -2491,7 +2025,13 @@ proc _SIGNIN_CONTEXT { client_tls } {
             set HTTP ",\"httpContext\":\{\"userAgent\":\"[call /__partition__/MIDEYE_SHIELD_COMMON::_JSON_ESCAPE $UA]\"\}"
         }
     }
-    set CONTEXT "$TLS$TCP$SESSION$HTTP"
+    catch {
+        set VS [virtual name]
+        if { $VS ne "" } {
+            set DEST ",\"destination\":\{\"application\":\{\"id\":\"[call /__partition__/MIDEYE_SHIELD_COMMON::_JSON_ESCAPE [string range $VS 0 255]]\"\}\}"
+        }
+    }
+    set CONTEXT "$TLS$TCP$SESSION$HTTP$DEST"
     if { $CONTEXT ne "" } {
         # An API that rejected the context gets the event without it for an hour. A failed lookup means with it.
         set REJECTED 0

@@ -27,6 +27,7 @@ proc reset {dry} {
     array unset ::TBL
     array unset ::TBL_EXP
     reset_tmm
+    set static::MIDEYE_SHIELD_log_debug 0
     set ::LOGS      [list]
     set ::BLACKLIST 0
     set ::WHITELIST 0

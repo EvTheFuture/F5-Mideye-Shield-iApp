@@ -13,6 +13,7 @@ namespace eval X509 {
 }
 proc reject {} { set ::REJECTED 1 }
 
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_CERT_CHECK_LIB.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_CERT_CHECK.tcl]
 
 # The text X509::extensions gives for a certificate with a SAN.

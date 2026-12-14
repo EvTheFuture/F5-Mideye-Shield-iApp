@@ -1,7 +1,9 @@
 # The rule-set request, its single-flight guard and what each answer does.
 source [file join [file dirname [info script]] vpatch_harness.tcl]
 source [file join [file dirname [info script]] table_model.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_SETTINGS.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_COMMON.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_EVENT_BUFFER.tcl]
 
 proc LOG_INFO    {args} { lappend ::LOGS "INFO [join $args]" }
 proc LOG_WARNING {args} { lappend ::LOGS "WARNING [join $args]" }
@@ -20,6 +22,7 @@ proc http_req {reqargs} {
     set reply [lindex $::REPLIES 0]
     if { [llength $::REPLIES] > 1 } { set ::REPLIES [lrange $::REPLIES 1 end] }
     if { $reply eq "throw" } { error "sideband failed" }
+    if { $reply eq "sts" } { error {can't read "sts": no such variable} }
     set headers [lindex $reply 1]
     set body    [lindex $reply 2]
     return [lindex $reply 0]
@@ -315,6 +318,20 @@ assert {[held last_failure] eq "the API did not answer: sideband failed"} "a thr
 incr ::NOW 20
 REFRESH_RULE_SET
 assert {[logged "WARNING*Rule set not held*"] == 2} "and logs again after the window"
+
+set ::static::MIDEYE_SHIELD_hssr_helper_vs /Common/HSSR-helper-vs
+fresh
+set ::REPLIES [list sts]
+REFRESH_RULE_SET
+assert {[held last_failure] eq "the API did not answer: the connect to HSSR helper Virtual Server /Common/HSSR-helper-vs failed: check that it exists (HSSR iRule __hssr_irule__)"} \
+    "a helper connect that raises with no status names the helper"
+# An older COMMON has no _HSSR_FAILURE_TEXT during an upgrade or a rollback.
+rename _HSSR_FAILURE_TEXT real_hssr_failure_text
+fresh
+set ::REPLIES [list sts]
+assert {[catch { REFRESH_RULE_SET }] == 0} "with an older COMMON no error escapes"
+assert {[held last_failure] eq {the API did not answer: can't read "sts": no such variable}} "and the error is kept as it is"
+rename real_hssr_failure_text _HSSR_FAILURE_TEXT
 
 # No token: no HSSR call.
 foreach held_first {1 0} {

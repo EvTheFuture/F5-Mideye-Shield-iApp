@@ -8,18 +8,30 @@ sys application template /Common/MIDEYE_SHIELD {
         definition {
             html-help {
                 <p>Mideye Shield iApp template. It deploys the Mideye Shield iRules
-                (MIDEYE_SHIELD_COMMON, MIDEYE_SHIELD_CONNECTION, MIDEYE_SHIELD_APM,
-                MIDEYE_SHIELD_TRAFFIC, MIDEYE_SHIELD_FILTER, MIDEYE_SHIELD_VPATCH,
-                MIDEYE_SHIELD_CERT_CHECK)
+                (MIDEYE_SHIELD_SETTINGS, MIDEYE_SHIELD_COMMON, MIDEYE_SHIELD_EVENT_BUFFER,
+                MIDEYE_SHIELD_CONNECTION, MIDEYE_SHIELD_APM,
+                MIDEYE_SHIELD_TRAFFIC, MIDEYE_SHIELD_TRAFFIC_LIB, MIDEYE_SHIELD_FILTER,
+                MIDEYE_SHIELD_VPATCH, MIDEYE_SHIELD_CERT_CHECK,
+                MIDEYE_SHIELD_CERT_CHECK_LIB)
                 and the data groups
                 MIDEYE_SHIELD_WHITELIST and MIDEYE_SHIELD_BLACKLIST.</p>
+                <p>The Attach the iRules section lists, for each of MIDEYE_SHIELD_CONNECTION,
+                MIDEYE_SHIELD_TRAFFIC and MIDEYE_SHIELD_APM, the Virtual Servers it fits.
+                The line above each list counts them and names the reason for each
+                one left out. Nothing is ticked by default. You can still attach an iRule by hand:
+                a Virtual Server that has this service's iRule attached by hand appears in the list marked as such.</p>
                 <p>Deploying the template creates the iRules; it does not attach them
-                to anything. Each one takes effect on the Virtual Servers you apply
+                to anything unless you tick a Virtual Server in that section. Each
+                one takes effect on the Virtual Servers you apply
                 it to: MIDEYE_SHIELD_CONNECTION to score every connection,
                 MIDEYE_SHIELD_APM to gate an access policy, MIDEYE_SHIELD_TRAFFIC to
                 report client fingerprints and to check HTTP requests against the
-                virtual-patching rule set. MIDEYE_SHIELD_FILTER and
-                MIDEYE_SHIELD_VPATCH are libraries: attach neither. Virtual
+                virtual-patching rule set. MIDEYE_SHIELD_COMMON, MIDEYE_SHIELD_EVENT_BUFFER,
+                MIDEYE_SHIELD_TRAFFIC_LIB, MIDEYE_SHIELD_CERT_CHECK_LIB,
+                MIDEYE_SHIELD_FILTER and MIDEYE_SHIELD_VPATCH are libraries: attach
+                none of them. Each library name ends in the version, such as
+                MIDEYE_SHIELD_COMMON_1_0_8. MIDEYE_SHIELD_SETTINGS is created too:
+                it has no version and holds your settings. Virtual
                 patching checks the Virtual Servers selected in Virtual Servers
                 with Virtual Patching that have MIDEYE_SHIELD_TRAFFIC attached. The
                 list shows every Virtual Server with an HTTP profile. Select and
@@ -51,7 +63,7 @@ sys application template /Common/MIDEYE_SHIELD {
                 from a private address every client passes unchecked. On upgrade
                 both lists are left as they are.</p>
                 <p><b>The client secret</b> is entered in a masked field and kept
-                encrypted with the application service, but MIDEYE_SHIELD_COMMON has
+                encrypted with the application service, but MIDEYE_SHIELD_SETTINGS has
                 to hold it in clear to use it: anyone who can read iRules, a UCS
                 archive or a QKView can read the secret. Use credentials issued for
                 this device alone.</p>
@@ -59,8 +71,8 @@ sys application template /Common/MIDEYE_SHIELD {
                 HTTP Super SIDEBAND Requester (HSSR). You can point the iApp at an
                 existing HSSR iRule and helper virtual server, or have it install a
                 bundled one. When it installs one, the iApp creates the HSSR iRules
-                and a helper virtual server (MIDEYE_SHIELD_HSSR,
-                MIDEYE_SHIELD_HSSR_helper, MIDEYE_SHIELD_HSSR_helper_vs) owned by this
+                and a helper virtual server (MIDEYE_SHIELD_HSSR_&lt;version&gt;, created in install mode
+                only, MIDEYE_SHIELD_HSSR_helper, MIDEYE_SHIELD_HSSR_helper_vs) owned by this
                 application service: they are upgraded when you reconfigure and
                 removed with the service, so do not point other applications at
                 them. The helper virtual server uses SNAT automap and is enabled on
@@ -110,9 +122,10 @@ sys application template /Common/MIDEYE_SHIELD {
                 order the client sent them; the IP TTL, TCP round-trip time and
                 time from the ClientHello to the first request of the client's
                 connection; a hash of the APM session cookie, never the cookie;
-                the response status; and this device's hostname, or the sensor id
+                the response status; the name of the Virtual Server the request
+                came through; and this device's hostname, or the sensor id
                 you set. A sign-in outcome from APM sends the same TLS values, cipher
-                and TTL, the same hash of the access session, and the User-Agent from the access session. The fingerprint, User-Agent, header names, TTL and times go with
+                and TTL, the same hash of the access session, the Virtual Server name, and the User-Agent from the access session. The fingerprint, User-Agent, header names, TTL and times go with
                 a client's first request and again at most
                 every five minutes; its other requests carry the JA4 in their
                 place.</li>
@@ -386,6 +399,100 @@ if { $::hash__username_salt eq "" } {
 # ---------------------------------------------------------------------------
 set _SUBST_MAP [list __IAPP_PLACEHOLDER_MAP_ENTRIES__]
 
+# The attach plan. answered lists the iRules whose status field exists; ticks is {IRULE {path ...} ...};
+# record is {path "CONNECTION,TRAFFIC" ...}; fit is {IRULE,path code ...} and a path with no entry is gone.
+# Returns {actions new_record}; an action is {add|adopt|remove|skip|drop IRULE path reason}.
+proc _MIDEYE_SHIELD_attach_plan { answered ticks record fit } {
+    set order {CONNECTION TRAFFIC APM}
+    array set tk $ticks
+    array set ft $fit
+    array set rec $record
+    set paths [list]
+    foreach { p v } $record { lappend paths $p }
+    set added [list]
+    foreach ir $answered {
+        if { [info exists tk($ir)] } {
+            foreach p $tk($ir) {
+                if { [lsearch -exact $paths $p] < 0 && [lsearch -exact $added $p] < 0 } { lappend added $p }
+            }
+        }
+    }
+    set all [lsort [concat $paths $added]]
+    set actions [list]
+    foreach p $all {
+        set has [list]
+        if { [info exists rec($p)] } { set has [split $rec($p) ,] }
+        foreach ir $order {
+            if { [lsearch -exact $answered $ir] < 0 } { continue }
+            set ticked 0
+            if { [info exists tk($ir)] && [lsearch -exact $tk($ir) $p] >= 0 } { set ticked 1 }
+            set inrec [expr { [lsearch -exact $has $ir] >= 0 }]
+            set code gone
+            if { [info exists ft($ir,$p)] } { set code $ft($ir,$p) }
+            if { $ticked } {
+                if { $code eq "fits" } {
+                    lappend actions [list add $ir $p $code]
+                    if { !$inrec } { lappend has $ir }
+                } elseif { $code eq "ours" } {
+                    if { !$inrec } {
+                        lappend actions [list adopt $ir $p $code]
+                        lappend has $ir
+                    }
+                } else {
+                    lappend actions [list skip $ir $p $code]
+                    if { $code eq "gone" && $inrec } {
+                        set keep [list]
+                        foreach h $has { if { $h ne $ir } { lappend keep $h } }
+                        set has $keep
+                    }
+                }
+            } elseif { $inrec } {
+                if { $code eq "unread" } {
+                    lappend actions [list skip $ir $p $code]
+                } else {
+                    if { $code eq "ours" } {
+                        lappend actions [list remove $ir $p $code]
+                    } else {
+                        lappend actions [list drop $ir $p $code]
+                    }
+                    set keep [list]
+                    foreach h $has { if { $h ne $ir } { lappend keep $h } }
+                    set has $keep
+                }
+            }
+        }
+        set rec($p) $has
+    }
+    set new [list]
+    foreach p $all {
+        set ordered [list]
+        foreach ir $order { if { [lsearch -exact $rec($p) $ir] >= 0 } { lappend ordered $ir } }
+        foreach ir $rec($p) { if { [lsearch -exact $ordered $ir] < 0 } { lappend ordered $ir } }
+        if { [llength $ordered] > 0 } { lappend new $p [join $ordered ,] }
+    }
+    # Keep the record's own order of paths, so an unchanged plan gives an identical record.
+    array set out $new
+    set result [list]
+    foreach p [concat $paths $added] {
+        if { [info exists out($p)] } { lappend result $p $out($p); unset out($p) }
+    }
+    return [list $actions $result]
+}
+
+# One Virtual Server's new rules list, all full paths. add 1 puts own_path first for a _CONNECTION rule and last
+# otherwise, and never twice (TMOS refuses a duplicate); add 0 removes the exact own_path.
+proc _MIDEYE_SHIELD_attach_rules { rules own_path add } {
+    set present [expr { [lsearch -exact $rules $own_path] >= 0 }]
+    if { $add } {
+        if { $present } { return $rules }
+        if { [string match "*_CONNECTION" $own_path] } { return [linsert $rules 0 $own_path] }
+        return [concat $rules [list $own_path]]
+    }
+    set out [list]
+    foreach r $rules { if { $r ne $own_path } { lappend out $r } }
+    return $out
+}
+
 # ---------------------------------------------------------------------------
 # iRule bodies
 #
@@ -404,6 +511,174 @@ __IAPP_IRULE_BODIES__
 # orphaned objects on iApp delete, so no explicit cleanup is needed.
 # ---------------------------------------------------------------------------
 __IAPP_IRULE_CREATE_CALLS__
+
+# Attach and remove the iRules the form ticked. An iRule is answered when its status field exists;
+# answers from an older build have none, so nothing is read or changed.
+# TMOS checks an attach at commit, not in tmsh::modify, so only a Virtual Server that fits (ours, for a remove) is written.
+# The record is written once, last: a data group made in a deploy cannot be modified in it.
+set _att_answered [list]
+set _att_ticks [list]
+if { [info exists ::attach__connection_status] } {
+    set _att_set [list]
+    if { [info exists ::attach__connection] } { set _att_set $::attach__connection }
+    lappend _att_answered CONNECTION
+    lappend _att_ticks CONNECTION $_att_set
+}
+if { [info exists ::attach__traffic_status] } {
+    set _att_set [list]
+    if { [info exists ::attach__traffic] } { set _att_set $::attach__traffic }
+    lappend _att_answered TRAFFIC
+    lappend _att_ticks TRAFFIC $_att_set
+}
+if { [info exists ::attach__apm_status] } {
+    set _att_set [list]
+    if { [info exists ::attach__apm] } { set _att_set $::attach__apm }
+    lappend _att_answered APM
+    lappend _att_ticks APM $_att_set
+}
+
+if { [llength $_att_answered] > 0 } {
+    # A missing record is an empty one; any other failure stops the deploy before a change.
+    set _att_rec_path /$partition/MIDEYE_SHIELD_ATTACHED
+    set _att_rec_found 1
+    set _att_dg ""
+    if { [catch { set _att_dg [lindex [tmsh::get_config ltm data-group internal $_att_rec_path] 0] } _err] } {
+        if { [string match "*was not found*" $_err] } {
+            set _att_rec_found 0
+        } else {
+            error "Mideye Shield: could not read the record of attached iRules in $_att_rec_path ($_err). The deploy stops, so that it does not remove an iRule it did not attach."
+        }
+    }
+    set _att_record [list]
+    if { $_att_rec_found } {
+        set _att_rec_raw ""
+        if { [catch { set _att_rec_raw [tmsh::get_field_value $_att_dg records] } _err] } {
+            if { ![string match "*field not present*" $_err] } {
+                error "Mideye Shield: could not read the record of attached iRules in $_att_rec_path ($_err). The deploy stops, so that it does not remove an iRule it did not attach."
+            }
+        }
+__IAPP_ATTACH_RECORD_PARSE__
+        set _att_record $_att_rec_list
+    }
+
+    set _att_all [list]
+    foreach { _att_ir _att_set } $_att_ticks {
+        foreach _att_p $_att_set {
+            lappend _att_all $_att_p
+        }
+    }
+    foreach { _att_p _att_v } $_att_record {
+        lappend _att_all $_att_p
+    }
+    set vr_paths [lsort -unique $_att_all]
+
+__IAPP_ATTACH_READ__
+
+    if { $vr_start eq "" || !$vr_pl } {
+        set _att_why $vr_err
+        if { $_att_why eq "" } {
+            set _att_why "the current folder could not be read"
+        }
+        puts "Mideye Shield: could not read the Virtual Servers ($_att_why). No iRule was attached or removed."
+    } else {
+        array set _att_reason {
+            copy "it has another copy of the iRule"
+            unread "it could not be read"
+            owned "another service owns it"
+            partition "it is in another partition"
+            no_http "it has no HTTP and TCP profiles"
+            no_access "it has no access profile"
+            not_tcp "it is not a TCP Virtual Server"
+            gone "it no longer exists"
+        }
+        array unset _att_ticked
+        array set _att_ticked {}
+        foreach { _att_ir _att_set } $_att_ticks {
+            foreach _att_p $_att_set {
+                set _att_ticked($_att_ir,$_att_p) 1
+            }
+        }
+        array unset _att_inrec
+        array set _att_inrec {}
+        foreach { _att_p _att_v } $_att_record {
+            set _att_inrec($_att_p) 1
+        }
+
+        set _att_plan [_MIDEYE_SHIELD_attach_plan $_att_answered $_att_ticks $_att_record [array get vr_fit]]
+        set _att_actions [lindex $_att_plan 0]
+        set _att_new [lindex $_att_plan 1]
+
+        set _att_order [list]
+        foreach _att_a $_att_actions {
+            if { [lsearch -exact $_att_order [lindex $_att_a 2]] < 0 } {
+                lappend _att_order [lindex $_att_a 2]
+            }
+        }
+        array unset _att_dropped
+        array set _att_dropped {}
+        foreach _att_p $_att_order {
+            set _att_old [list]
+            if { [info exists vr_facts($_att_p)] } {
+                set _att_old [lindex $vr_facts($_att_p) 0]
+            }
+            set _att_rules $_att_old
+            foreach _att_a $_att_actions {
+                if { [lindex $_att_a 2] ne $_att_p } {
+                    continue
+                }
+                set _att_verb [lindex $_att_a 0]
+                set _att_ir [lindex $_att_a 1]
+                set _att_code [lindex $_att_a 3]
+                set _att_own $vr_own/MIDEYE_SHIELD_$_att_ir
+                set _att_why $_att_code
+                if { [info exists _att_reason($_att_code)] } {
+                    set _att_why $_att_reason($_att_code)
+                }
+                if { $_att_verb eq "add" } {
+                    puts "Mideye Shield: attached $_att_ir to $_att_p."
+                    set _att_rules [_MIDEYE_SHIELD_attach_rules $_att_rules $_att_own 1]
+                } elseif { $_att_verb eq "remove" } {
+                    puts "Mideye Shield: removed $_att_ir from $_att_p."
+                    set _att_rules [_MIDEYE_SHIELD_attach_rules $_att_rules $_att_own 0]
+                } elseif { $_att_verb eq "adopt" } {
+                    puts "Mideye Shield: $_att_ir on $_att_p was attached by hand. The iApp now manages it."
+                } elseif { $_att_verb eq "skip" } {
+                    if { [info exists _att_ticked($_att_ir,$_att_p)] } {
+                        puts "Mideye Shield: did not attach $_att_ir to $_att_p: $_att_why."
+                    } else {
+                        puts "Mideye Shield: did not remove $_att_ir from $_att_p: $_att_why."
+                    }
+                }
+                if { $_att_code eq "gone" && [info exists _att_inrec($_att_p)] && ![info exists _att_dropped($_att_p)] } {
+                    set _att_dropped($_att_p) 1
+                    puts "Mideye Shield: $_att_p no longer exists, so it was dropped from the record."
+                }
+            }
+            if { $_att_rules ne $_att_old } {
+                set _att_list none
+                if { [llength $_att_rules] > 0 } {
+                    set _att_list "\{ [join $_att_rules { }] \}"
+                }
+                tmsh::modify "ltm virtual $_att_p rules $_att_list"
+            }
+        }
+
+        # Only a record that changed is written, in the plan's key and value list form.
+        if { $_att_new ne $_att_record } {
+            set _att_body ""
+            foreach { _att_p _att_v } $_att_new {
+                append _att_body " $_att_p \{ data $_att_v \}"
+            }
+            if { !$_att_rec_found } {
+                tmsh::create "ltm data-group internal $_att_rec_path type string app-service none records add \{$_att_body \}"
+            } elseif { [llength $_att_new] == 0 } {
+                tmsh::modify "ltm data-group internal $_att_rec_path records none"
+            } else {
+                tmsh::modify "ltm data-group internal $_att_rec_path records replace-all-with \{$_att_body \}"
+            }
+        }
+    }
+}
 
             }
             macro {

@@ -178,8 +178,9 @@ assert {[refused_once] && [tmm_count stat_vp_refused] == 1 && [tmm_count stat_vp
 
 # --- the device switches, changed while a set is held ------------------------------
 proc run_common_init {monitor_only} {
-    uplevel #0 [string map [list __vpatch__off__ 0 __vpatch__monitor_only__ $monitor_only] $::EVENT_BODY(MIDEYE_SHIELD_COMMON,RULE_INIT)]
-    # RULE_INIT clears the ticked list and the traffic switch: the template fills them again.
+    uplevel #0 [string map [list __vpatch__off__ 0 __vpatch__monitor_only__ $monitor_only] $::EVENT_BODY(MIDEYE_SHIELD_SETTINGS,RULE_INIT)]
+    uplevel #0 $::EVENT_BODY(MIDEYE_SHIELD_COMMON,RULE_INIT)
+    # SETTINGS' RULE_INIT clears the ticked list and the traffic switch: the template fills them again.
     tick /Common/vs_test
     set ::static::MIDEYE_SHIELD_traffic_enabled 0
 }

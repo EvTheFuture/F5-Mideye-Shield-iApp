@@ -55,6 +55,7 @@ namespace eval IP {
     proc ttl {} { return 64 }
 }
 namespace eval SSL { proc cipher {args} { return "TLS_AES_128_GCM_SHA256" } }
+proc virtual {args} { return /Common/vs_portal }
 namespace eval HTTP {
     proc method  {} { return "GET" }
     proc version {} {
@@ -133,10 +134,10 @@ proc known {} {
 set SESSION_HASH "ae7ed1ecb404136095b5f72bde833715"
 
 # --- nothing known: the events of the rule before these fields ---------------------
-set NEW_FULL {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf","version":"TLSv1.3","ja3":"5ec88b991b1fa11b1ba258f8a261ee78","alpn":"h2","cipherSuite":"TLS_AES_128_GCM_SHA256"},"tcpContext":{"ttl":64},"httpContext":{"host":"portal.example.com","uri":"/my.policy","method":"GET","userAgent":"Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0","headers":[{"name":"Host","value":"portal.example.com"},{"name":"User-Agent"},{"name":"Cookie"}],"httpVersion":"HTTP/1.1","statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
-set NEW_SLIM {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf"},"httpContext":{"host":"portal.example.com","uri":"/my.policy","method":"GET","statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
-set OLD_FULL {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf","version":"TLSv1.3","ja3":"5ec88b991b1fa11b1ba258f8a261ee78","alpn":"h2","cipherSuite":"TLS_AES_128_GCM_SHA256"},"httpContext":{"method":"GET","userAgent":{"rawValue":"Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0"},"headers":[{"name":"Host","value":"portal.example.com"},{"name":"User-Agent","value":""},{"name":"Cookie","value":""}],"httpVersion":"HTTP/1.1"},"destination":{"application":{"id":"portal.example.com"},"resource":{"id":"/my.policy"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
-set OLD_SLIM {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf"},"httpContext":{"method":"GET"},"destination":{"application":{"id":"portal.example.com"},"resource":{"id":"/my.policy"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+set NEW_FULL {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf","version":"TLSv1.3","ja3":"5ec88b991b1fa11b1ba258f8a261ee78","alpn":"h2","cipherSuite":"TLS_AES_128_GCM_SHA256"},"tcpContext":{"ttl":64},"httpContext":{"host":"portal.example.com","uri":"/my.policy","method":"GET","userAgent":"Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0","headers":[{"name":"Host","value":"portal.example.com"},{"name":"User-Agent"},{"name":"Cookie"}],"httpVersion":"HTTP/1.1","statusCode":200},"destination":{"application":{"id":"/Common/vs_portal"}},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+set NEW_SLIM {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf"},"httpContext":{"host":"portal.example.com","uri":"/my.policy","method":"GET","statusCode":200},"destination":{"application":{"id":"/Common/vs_portal"}},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+set OLD_FULL {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf","version":"TLSv1.3","ja3":"5ec88b991b1fa11b1ba258f8a261ee78","alpn":"h2","cipherSuite":"TLS_AES_128_GCM_SHA256"},"httpContext":{"method":"GET","userAgent":{"rawValue":"Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0"},"headers":[{"name":"Host","value":"portal.example.com"},{"name":"User-Agent","value":""},{"name":"Cookie","value":""}],"httpVersion":"HTTP/1.1"},"destination":{"application":{"id":"/Common/vs_portal"},"resource":{"id":"/my.policy"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+set OLD_SLIM {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d0408h2_77f0cd3447db_df741e2b4edf"},"httpContext":{"method":"GET"},"destination":{"application":{"id":"/Common/vs_portal"},"resource":{"id":"/my.policy"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
 
 set ::RTT throw
 set ::MRH ""

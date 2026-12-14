@@ -8,6 +8,7 @@ source [file join $::TESTS_DIR common_harness.tcl]
 set ::LOGS [list]
 source [file join $::TESTS_DIR .. iRules MIDEYE_SHIELD_VPATCH.tcl]
 source [file join $::TESTS_DIR .. iRules MIDEYE_SHIELD_FILTER.tcl]
+source [file join $::TESTS_DIR .. iRules MIDEYE_SHIELD_TRAFFIC_LIB.tcl]
 source [file join $::TESTS_DIR .. iRules MIDEYE_SHIELD_TRAFFIC.tcl]
 
 # The FILTER source without its comment lines, for scans of what the code says.

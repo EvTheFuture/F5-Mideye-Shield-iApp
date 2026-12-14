@@ -90,7 +90,10 @@ proc tmm_new {name {count 2}} {
 # reload: the rules loaded again, as a reconfigure does. Statics stay, and
 # RULE_INIT runs again.
 proc reload {tmm} {
+    $tmm eval [list source [file join $::HERE .. iRules MIDEYE_SHIELD_SETTINGS.tcl]]
     $tmm eval [list source [file join $::HERE .. iRules MIDEYE_SHIELD_COMMON.tcl]]
+    $tmm eval [list source [file join $::HERE .. iRules MIDEYE_SHIELD_EVENT_BUFFER.tcl]]
+    $tmm eval [list source [file join $::HERE .. iRules MIDEYE_SHIELD_TRAFFIC_LIB.tcl]]
     $tmm eval [list source [file join $::HERE .. iRules MIDEYE_SHIELD_TRAFFIC.tcl]]
     $tmm eval { proc LOG_DEBUG {args} {} }
     $tmm eval $::TMM_STUBS

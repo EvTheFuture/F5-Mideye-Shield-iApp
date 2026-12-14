@@ -36,9 +36,9 @@ score wait. The report wait is [below](#when-the-api-does-not-answer).
 - A salted hash of the username: SHA-512 over *Username Salt* and the
   username with its ASCII letters in lower case. The username itself never
   leaves the device. The salt stays the same across reconfigures. An upgrade
-  from 1.0.5 or 1.0.6 makes a new salt once, unless the GUI shows **Keep it**
+  from 1.0.6 or earlier makes a new salt once, unless the GUI shows **Keep it**
   for the earlier salt, or *Username Salt* is set in the form:
-  [Upgrading from 1.0.5 or 1.0.6](deploying.md#upgrading-from-105-or-106).
+  [The Username Salt](deploying.md#the-username-salt).
 - The enforcing server's name, as APM's `session.server.network.name` gives
   it, when it is set (`enforcedBy`).
 - The client context below. Each value is left out when it is not known.
@@ -49,6 +49,7 @@ score wait. The report wait is [below](#when-the-api-does-not-answer).
 | `tlsContext` | `cipherSuite` | `SSL::cipher name` |
 | `tcpContext` | `ttl` | `IP::ttl` |
 | `httpContext` | `userAgent` | `session.user.agent`. Edge Client sets none (F5 bug ID936061), so its events have no `httpContext`. |
+| `destination` | `application.id` | `virtual name`: the full path of the Virtual Server the sign-in came through, such as `/Common/vs_portal`, up to 256 characters. The traffic events of that Virtual Server carry the same id. `enforcedBy` still names the host the client used. |
 | the event | `sessionHash` | The first 16 bytes of SHA-256 over `ACCESS::session sid`, as 32 lower-case hex characters. The traffic events of the same session carry the same key, from the `MRHSession` cookie. Missing when the session ID cannot be read or is not all hex digits. The session ID itself is never logged or sent. |
 
 An access policy cannot read request headers, so the sign-in event has no
@@ -60,8 +61,8 @@ timed. The traffic events of the same session carry both, linked by
 ## After a 422
 
 If the Shield API answers 422 to an event with client context, the iRule logs
-a warning. It then sends the same sign-in once more, without the context and
-without `sessionHash`.
+a warning. It then sends the same sign-in once more, without the context,
+`sessionHash` and `destination`.
 
 - If the API accepts the resend, the iRule sends sign-in events without the
   context for the next hour.

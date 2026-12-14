@@ -323,6 +323,7 @@ source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_VPATCH.tc
 proc REFRESH_RULE_SET {} { if { $::REFRESH_THROWS } { error "synthetic failure" } }
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_FILTER.tcl]
 # The request check runs from TRAFFIC's HTTP_REQUEST, with the capture off, on the ticked Virtual Server.
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_TRAFFIC_LIB.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_TRAFFIC.tcl]
 set static::MIDEYE_SHIELD_traffic_enabled 0
 set static::MIDEYE_SHIELD_vpatch_vs([virtual name]) 1

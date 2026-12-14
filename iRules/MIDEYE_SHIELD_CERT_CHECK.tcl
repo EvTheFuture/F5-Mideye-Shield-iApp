@@ -18,50 +18,13 @@
 #
 # Names are matched as RFC 6125 describes: the certificate's DNS
 # subjectAltNames, or its subject CN when it has none, case-insensitively;
-# a leading "*." matches exactly one label.
+# a leading "*." matches exactly one label. The procs that do this are in
+# MIDEYE_SHIELD_CERT_CHECK_LIB.
 #
 # It calls nothing in MIDEYE_SHIELD_COMMON, not even to log: the BIG-IP
 # checks every command a proc could run against the event that reaches it,
 # and COMMON's logging touches APM commands a server-side SSL event may not.
 # =============================================================================
-
-# ---------------------------------------------------------------------------
-# proc: _NAME_MATCHES
-#
-# 1 if host is covered by the certificate name pattern, else 0.
-# ---------------------------------------------------------------------------
-proc _NAME_MATCHES { host pattern } {
-    set host    [string tolower $host]
-    set pattern [string tolower $pattern]
-
-    if { [string range $pattern 0 1] ne "*." } {
-        return [expr { $host eq $pattern }]
-    }
-
-    # *.example.com covers a.example.com, not example.com or a.b.example.com.
-    set dot [string first "." $host]
-    if { $dot < 1 } {
-        return 0
-    }
-    return [expr { [string range $host [expr { $dot + 1 }] end] eq [string range $pattern 2 end] }]
-}
-
-# ---------------------------------------------------------------------------
-# proc: _CERT_NAMES
-#
-# The DNS names a certificate is for: its subjectAltName DNS entries, or its
-# subject CN when it has none.
-# ---------------------------------------------------------------------------
-proc _CERT_NAMES { cert } {
-    set names [list]
-    foreach {match name} [regexp -all -inline {DNS:([^,\s]+)} [X509::extensions $cert]] {
-        lappend names $name
-    }
-    if { [llength $names] == 0 && [regexp {CN\s*=\s*([^,/]+)} [X509::subject $cert] -> cn] } {
-        lappend names [string trim $cn]
-    }
-    return $names
-}
 
 when HTTP_REQUEST {
     # The host the request is for, which the helper also sends as SNI.
@@ -75,8 +38,8 @@ when SERVERSSL_HANDSHAKE {
     }
     set ms_cert_ok 0
     catch {
-        foreach ms_cert_name [call /__partition__/MIDEYE_SHIELD_CERT_CHECK::_CERT_NAMES [SSL::cert 0]] {
-            if { [call /__partition__/MIDEYE_SHIELD_CERT_CHECK::_NAME_MATCHES $ms_cert_host $ms_cert_name] } {
+        foreach ms_cert_name [call /__partition__/MIDEYE_SHIELD_CERT_CHECK_LIB::_CERT_NAMES [SSL::cert 0]] {
+            if { [call /__partition__/MIDEYE_SHIELD_CERT_CHECK_LIB::_NAME_MATCHES $ms_cert_host $ms_cert_name] } {
                 set ms_cert_ok 1
                 break
             }

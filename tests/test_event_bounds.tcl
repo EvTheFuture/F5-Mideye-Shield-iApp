@@ -23,11 +23,15 @@ proc clock {sub args} {
 }
 # The widest of each value the full event carries: the TTL, a round trip of 60 s,
 # a handshake of 60 s and a session key, so the bounds hold with the largest contexts.
+set ::CLIENT "203.0.113.7"
 namespace eval IP  {
-    proc client_addr {} { return "203.0.113.7" }
+    proc client_addr {} { return $::CLIENT }
     proc ttl {} { return 255 }
 }
 namespace eval TCP { proc rtt {} { return 1920000 } }
+# A Virtual Server name past the 256 characters sent; the typical sizes below use a short one.
+set ::VS "/Common/[string repeat v 300]"
+proc virtual {args} { return $::VS }
 namespace eval SSL { proc cipher {args} { return $::REQ(cipher) } }
 namespace eval HTTP {
     proc method  {} { return "GET" }
@@ -109,10 +113,16 @@ assert {[string match {*"tcpContext":\{"ttl":255,"rttMs":60000.0\}*} $heavy]} "t
 assert {[string match {*"handshakeMs":60000\}*} $heavy] && [regexp {"sessionHash":"[0-9a-f]{32}"} $heavy]}     "the header-heavy event carries the longest handshake time and a session key"
 assert {[string match {*"headers":*} $heavy]}  "the header block is truncated, not discarded"
 assert {[string match {*"ja4":*} $heavy]}      "the fingerprint survives truncation"
+assert {[string first "\"application\":\{\"id\":\"[string range $::VS 0 255]\"\}" $heavy] >= 0} \
+    "the header-heavy event carries the widest Virtual Server name"
 
 # --- every field at its cap, every byte a six-character escape --------------
 # The worst input this code can be handed. Nothing oversized may reach the
 # buffer, because the buffer holds up to 1000 of them for one POST body.
+# The device's own values at their widest too: the longest address the API
+# takes and a sensor id at its cut, beside the widest Virtual Server name.
+set ::CLIENT "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"
+set static::MIDEYE_SHIELD_traffic_sensor_id [string repeat s 300]
 set_request [hi 255] "/[hi 1022]" [hi 4095] [hi 200] $names
 set worst [fire_first]
 assert {$worst eq ""}                    "an event over the cap never reaches the buffer"
@@ -128,6 +138,12 @@ assert {$after_drop ne ""}                              "the connection keeps re
 assert {[string length $after_drop] <= $MAX_EVENT}      "the slim event is within the cap too"
 assert {[string match {*"ja4":*} $after_drop]}          "a dropped full event still leaves the ja4"
 assert {![string match {*"headers":*} $after_drop]}     "and does not retry the oversized shape"
+assert {[string first "\"ipAddress\":\"$::CLIENT\"" $after_drop] >= 0 \
+        && [string first "\"application\":\{\"id\":\"[string range $::VS 0 255]\"\}" $after_drop] >= 0 \
+        && [string first "\"source\":\{\"id\":\"[string repeat s 256]\"" $after_drop] >= 0} \
+    "the slim event fits with the widest address, Virtual Server name and sensor id"
+set ::CLIENT "203.0.113.7"
+set static::MIDEYE_SHIELD_traffic_sensor_id "bigip-1"
 
 # --- the old shape holds the same bounds -------------------------------------
 array unset ::TBL
@@ -158,6 +174,7 @@ assert {$MAX_HEADERS < $MAX_EVENT} "the header budget leaves room for the rest o
 # again: the sections above marked it as seen.
 array unset ::TBL
 catch { unset static::MIDEYE_SHIELD_tmm_seen }
+set ::VS "/Common/vs_portal"
 set_request "www.example.com" "/checkout" \
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0" \
     "ECDHE-RSA-AES128-GCM-SHA256" \

@@ -119,8 +119,9 @@ hold_json_rules [list [json_rule vp-0001 block [list [c_path exact /admin/panel]
 send_request GET /home {}
 send_request GET /admin/panel {} 192.0.2.1
 uplevel #0 $::EVENT_BODY(MIDEYE_SHIELD_VPATCH,RULE_INIT)
+uplevel #0 $::EVENT_BODY(MIDEYE_SHIELD_SETTINGS,RULE_INIT)
 uplevel #0 $::EVENT_BODY(MIDEYE_SHIELD_COMMON,RULE_INIT)
-# RULE_INIT clears the ticked list and the traffic switch: the template fills them again.
+# SETTINGS' RULE_INIT clears the ticked list and the traffic switch: the template fills them again.
 tick /Common/vs_test
 set ::static::MIDEYE_SHIELD_traffic_enabled 0
 hold_json_rules [list [json_rule vp-0001 block [list [c_path exact /admin/panel]]]]

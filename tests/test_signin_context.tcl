@@ -74,19 +74,26 @@ proc reset {} {
     set ::TTL 64
     set ::CIPHER "TLS_AES_128_GCM_SHA256"
     set ::SID "0c7f2a9d5e3b4816a1f0d9c8b7e6a5d4"
+    set ::VIRTUAL_NAME "/Common/vs_test"
 }
 proc nothing_known {} {
     set ::SESSION(session.user.agent) ""
     set ::TTL ""
     set ::CIPHER ""
     set ::SID ""
+    set ::VIRTUAL_NAME THROW
+}
+# THROW makes reading the Virtual Server name throw.
+proc virtual {args} {
+    if { $::VIRTUAL_NAME eq "THROW" } { error "no virtual server" }
+    return $::VIRTUAL_NAME
 }
 proc latched {} { return [table lookup -notouch "MIDEYE_SHIELD_SIGNIN_CONTEXT_REJECTED"] }
 
 # --- full context -----------------------------------------------------------------
 reset
 REPORT_AUTH_RESULT 1.2.3.4 "" $FULL_TLS
-set want {{"events":[{"ipAddress":"1.2.3.4","observedAt":"2026-08-14T09:00:00+0200","authentication":{"outcome":"success","method":"password_totp"},"tlsContext":{"ja4":"t13d201100_2b729b4bf6f3_36bf25f296df","version":"TLSv1.3","ja3":"ja3-hash","alpn":"h2","cipherSuite":"TLS_AES_128_GCM_SHA256"},"tcpContext":{"ttl":64},"sessionHash":"ae7ed1ecb404136095b5f72bde833715","httpContext":{"userAgent":"Mozilla/5.0 (test)"}}]}}
+set want {{"events":[{"ipAddress":"1.2.3.4","observedAt":"2026-08-14T09:00:00+0200","authentication":{"outcome":"success","method":"password_totp"},"tlsContext":{"ja4":"t13d201100_2b729b4bf6f3_36bf25f296df","version":"TLSv1.3","ja3":"ja3-hash","alpn":"h2","cipherSuite":"TLS_AES_128_GCM_SHA256"},"tcpContext":{"ttl":64},"sessionHash":"ae7ed1ecb404136095b5f72bde833715","httpContext":{"userAgent":"Mozilla/5.0 (test)"},"destination":{"application":{"id":"/Common/vs_test"}}}]}}
 assert {[llength $::BODIES] == 1}       "one POST carries the sign-in with its context"
 assert {[lindex $::BODIES 0] eq $want}  "the context is the traffic event's members, after the authentication block"
 
@@ -103,6 +110,40 @@ assert {[string first "\"enforcedBy\":\{\"id\":\"[string repeat a 256]\"\}" [lin
 reset
 REPORT_AUTH_RESULT 1.2.3.4 "vpn.example.com" $FULL_TLS
 assert {[string first {"enforcedBy":{"id":"vpn.example.com"}} [lindex $::BODIES 0]] >= 0} "a shorter enforcedBy.id is sent whole"
+
+# --- the Virtual Server names the service ------------------------------------------
+# Its full path, cut at 256 characters and escaped as in the traffic event, so one Virtual
+# Server has one id in both. enforcedBy keeps the host the client asked for.
+reset
+REPORT_AUTH_RESULT 1.2.3.4 "vpn.example.com" $FULL_TLS
+set b [lindex $::BODIES 0]
+assert {[string match {*"httpContext":\{"userAgent":"Mozilla/5.0 (test)"\},"destination":\{"application":\{"id":"/Common/vs_test"\}\}\}\]\}} $b]} \
+    "the sign-in names the Virtual Server, after the rest of the context"
+assert {[string first {"enforcedBy":{"id":"vpn.example.com"}} $b] >= 0} "enforcedBy stays the host the client asked for"
+reset
+set ::VIRTUAL_NAME "/Common/[string repeat v 300]"
+REPORT_AUTH_RESULT 1.2.3.4 "" $FULL_TLS
+assert {[regexp {"application":\{"id":"(/Common/v+)"\}} [lindex $::BODIES 0] -> id] && [string length $id] == 256} \
+    "a long Virtual Server name is cut at 256 characters"
+reset
+set ::VIRTUAL_NAME {/Common/a"b\c}
+REPORT_AUTH_RESULT 1.2.3.4 "" $FULL_TLS
+assert {[string first {"application":{"id":"/Common/a\"b\\c"}} [lindex $::BODIES 0]] >= 0} \
+    "a quote and a backslash in the name are escaped"
+foreach unreadable {THROW ""} {
+    reset
+    set ::VIRTUAL_NAME $unreadable
+    REPORT_AUTH_RESULT 1.2.3.4 "" $FULL_TLS
+    set b [lindex $::BODIES 0]
+    assert {[llength $::BODIES] == 1 && [string first destination $b] < 0 && [string first {"ja4"} $b] >= 0 && [string first {"ttl":64} $b] >= 0 && [string first sessionHash $b] >= 0 && [string first userAgent $b] >= 0} \
+        "a name that is '$unreadable' loses only the destination"
+}
+reset
+nothing_known
+set ::VIRTUAL_NAME "/Common/vs_test"
+REPORT_AUTH_RESULT 1.2.3.4 "" [list "" "" "" ""]
+assert {[lindex $::BODIES 0] eq {{"events":[{"ipAddress":"1.2.3.4","observedAt":"2026-08-14T09:00:00+0200","authentication":{"outcome":"success","method":"password_totp"},"destination":{"application":{"id":"/Common/vs_test"}}}]}}} \
+    "with only the Virtual Server known, the event is the minimal one and the destination"
 
 # --- nothing known: the minimal event, byte for byte --------------------------------
 reset

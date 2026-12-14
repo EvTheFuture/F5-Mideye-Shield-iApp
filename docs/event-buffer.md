@@ -87,10 +87,10 @@ telemetry: it never changes a verdict.
 - **Memory:** a traffic event is at most 8192 bytes. So the default cap of
   5000 holds at most 5000 × 8192 bytes = 40.96 MB across the box. On 4 TMMs,
   a TMM's share of 1250 holds at most 10.24 MB (bound).
-- **A typical size:** for a browser request, a full event is 816 bytes and a
-  slim one 320 (counted: `tclsh tests/test_event_bounds.tcl` prints both).
-  Four slim events to one full one average 419 bytes, so the cap holds about
-  2.1 MB of them (counted).
+- **A typical size:** for a browser request, a full event is 873 bytes and a
+  slim one 377 (counted: `tclsh tests/test_event_bounds.tcl` prints both).
+  Four slim events to one full one average 476 bytes, so the cap holds about
+  2.4 MB of them (counted).
 
 ## On failure
 

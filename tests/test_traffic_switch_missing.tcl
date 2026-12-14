@@ -1,5 +1,5 @@
-# MIDEYE_SHIELD_COMMON sets the traffic switch. TRAFFIC may start first, or beside a
-# COMMON without it: reporting is then off, and no event throws, because TMM resets
+# MIDEYE_SHIELD_SETTINGS sets the traffic switch. TRAFFIC may start first, or beside a
+# SETTINGS without it: reporting is then off, and no event throws, because TMM resets
 # the connection on an error an event does not catch.
 source [file join [file dirname [info script]] fp_harness.tcl]
 
@@ -26,15 +26,16 @@ proc escaped {} {
 proc start_rule {rule} { source [file join [file dirname [info script]] .. iRules $rule.tcl] }
 
 unset static::MIDEYE_SHIELD_traffic_enabled
+start_rule MIDEYE_SHIELD_TRAFFIC_LIB
 start_rule MIDEYE_SHIELD_TRAFFIC
 assert {[escaped] eq {}} "TRAFFIC started and no COMMON set the switch: no event throws: [escaped]"
 assert {$::COLLECTED == 0} "and nothing is collected: missing means off"
 
-start_rule MIDEYE_SHIELD_COMMON
-assert {$static::MIDEYE_SHIELD_traffic_enabled eq "__traffic__enabled__"} "COMMON starting after TRAFFIC sets the switch"
+start_rule MIDEYE_SHIELD_SETTINGS
+assert {$static::MIDEYE_SHIELD_traffic_enabled eq "__traffic__enabled__"} "SETTINGS starting after TRAFFIC sets the switch"
 
 set static::MIDEYE_SHIELD_traffic_enabled 1
 start_rule MIDEYE_SHIELD_TRAFFIC
-assert {$static::MIDEYE_SHIELD_traffic_enabled eq "1"} "TRAFFIC starting after COMMON leaves the switch as it is"
+assert {$static::MIDEYE_SHIELD_traffic_enabled eq "1"} "TRAFFIC starting after SETTINGS leaves the switch as it is"
 
 finish

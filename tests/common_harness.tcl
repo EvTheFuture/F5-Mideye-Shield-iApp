@@ -46,6 +46,8 @@ source [file join [file dirname [info script]] table_model.tcl]
 set ::VIRTUAL_NAME "/Common/vs_test"
 proc virtual {args} { return $::VIRTUAL_NAME }
 
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_SETTINGS.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_COMMON.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_EVENT_BUFFER.tcl]
 
 source [file join [file dirname [info script]] assert.tcl]

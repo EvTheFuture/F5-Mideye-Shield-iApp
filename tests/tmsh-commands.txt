@@ -32,6 +32,17 @@ deploy start
 deploy stateless
 deploy stop
 deploy version
+# deploy get_config forms the attach reader uses (measured on TMOS 21.1; get_config is listed above):
+#   get_config ltm virtual <full path>  a direct read works in any partition (measured on TMOS 21.1)
+#   get_config /ltm profile <kind> recursive, from cd /Common  the listing form the form reader uses; a deploy lists /Common (measured on TMOS 21.1)
+#   get_config /apm profile access recursive  not measured in a deploy: a failed read leaves the iRule that needs it unread
+# deploy modify and create forms the attach step uses (modify, create and get_config are listed above):
+#   modify ltm virtual <full path> rules { <full path> ... }  measured on TMOS 21.1; TMOS checks the attach at commit, not in the modify
+#   modify ltm virtual <full path> rules none  the same form with an empty list
+#   create ltm data-group internal <path> type string app-service none records add { <key> { data <value> } ... }  measured on TMOS 21.1
+#   modify ltm data-group internal <path> records replace-all-with { <key> { data <value> } ... }  measured on TMOS 21.1
+#   modify ltm data-group internal <path> records none  measured on TMOS 21.1
+#   get_config ltm data-group internal <path>, then get_field_value records  a missing record is "was not found", an empty one "field not present"
 # form: commands every measured user has in a form block (TMOS 21.1, 3 December 2026; admin, Administrator with bash and with tmsh shell, Resource Administrator, Manager)
 form begin_transaction
 form cancel_transaction
