@@ -1,5 +1,5 @@
 {
-    "_comment": "Mideye Shield iApp settings definitions. Each entry describes one configurable variable shown in the iApp UI. The 'name' is the static variable suffix used in RULE_INIT of MIDEYE_SHIELD_COMMON (i.e. static::MIDEYE_SHIELD_<name>). The 'section' and 'field' together form the iApp variable name $::section__field, which is also the placeholder __section__field__ inside the iRule body. The generator cross-checks 'name' against the actual RULE_INIT declarations and warns on any mismatch.",
+    "_comment": "Mideye Shield iApp settings definitions. Each entry describes one configurable variable shown in the iApp UI. The 'name' is the static variable suffix used in RULE_INIT of MIDEYE_SHIELD_SETTINGS (i.e. static::MIDEYE_SHIELD_<name>). The 'section' and 'field' together form the iApp variable name $::section__field, which is also the placeholder __section__field__ inside the iRule body. The generator cross-checks 'name' against the actual RULE_INIT declarations and warns on any mismatch.",
 
     "sections": [
         {
@@ -185,6 +185,66 @@
                     "label": "Virtual Servers with Virtual Patching",
                     "type": "vs_multichoice",
                     "display": "xxlarge"
+                }
+            ]
+        },
+        {
+            "id": "attach",
+            "label": "Attach the iRules",
+            "fields": [
+                {
+                    "name": "attach_connection_status",
+                    "field": "connection_status",
+                    "label": "MIDEYE_SHIELD_CONNECTION list",
+                    "type": "attach_status",
+                    "irule": "CONNECTION",
+                    "display": "xxlarge",
+                    "runtime": false
+                },
+                {
+                    "name": "attach_connection",
+                    "field": "connection",
+                    "label": "Attach MIDEYE_SHIELD_CONNECTION to",
+                    "type": "attach_multichoice",
+                    "irule": "CONNECTION",
+                    "display": "xxlarge",
+                    "runtime": false
+                },
+                {
+                    "name": "attach_traffic_status",
+                    "field": "traffic_status",
+                    "label": "MIDEYE_SHIELD_TRAFFIC list",
+                    "type": "attach_status",
+                    "irule": "TRAFFIC",
+                    "display": "xxlarge",
+                    "runtime": false
+                },
+                {
+                    "name": "attach_traffic",
+                    "field": "traffic",
+                    "label": "Attach MIDEYE_SHIELD_TRAFFIC to",
+                    "type": "attach_multichoice",
+                    "irule": "TRAFFIC",
+                    "display": "xxlarge",
+                    "runtime": false
+                },
+                {
+                    "name": "attach_apm_status",
+                    "field": "apm_status",
+                    "label": "MIDEYE_SHIELD_APM list",
+                    "type": "attach_status",
+                    "irule": "APM",
+                    "display": "xxlarge",
+                    "runtime": false
+                },
+                {
+                    "name": "attach_apm",
+                    "field": "apm",
+                    "label": "Attach MIDEYE_SHIELD_APM to",
+                    "type": "attach_multichoice",
+                    "irule": "APM",
+                    "display": "xxlarge",
+                    "runtime": false
                 }
             ]
         },
@@ -456,6 +516,7 @@
                     "type": "choice",
                     "display": "small",
                     "default": "1",
+                    "default_when_absent": true,
                     "choices": [
                         {"value": "1", "label": "Yes"},
                         {"value": "0", "label": "No"}
@@ -482,7 +543,8 @@
                     "required": true,
                     "validator": "NonNegativeNumber",
                     "display": "small",
-                    "default": "1000"
+                    "default": "1000",
+                    "default_when_absent": true
                 },
                 {
                     "name": "traffic_flush_interval",
@@ -492,7 +554,8 @@
                     "required": true,
                     "validator": "NonNegativeNumber",
                     "display": "small",
-                    "default": "10"
+                    "default": "10",
+                    "default_when_absent": true
                 },
                 {
                     "name": "traffic_max_buffer",
@@ -502,7 +565,8 @@
                     "required": true,
                     "validator": "NonNegativeNumber",
                     "display": "small",
-                    "default": "5000"
+                    "default": "5000",
+                    "default_when_absent": true
                 },
                 {
                     "name": "traffic_max_rate",
@@ -521,7 +585,8 @@
                     "label": "Sensor id reported as the event source (leave empty to use this device's hostname)",
                     "type": "string",
                     "display": "large",
-                    "default": ""
+                    "default": "",
+                    "default_when_absent": true
                 }
             ]
         }

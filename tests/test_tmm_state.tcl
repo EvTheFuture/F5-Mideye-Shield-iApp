@@ -1,6 +1,6 @@
 # The connection check's state on each TMM: counts added once a second, the
 # score cache, the blacklist skipped while empty, which connection sends due
-# block reports, and the fast path for a repeat allow. A BIG-IP keeps one copy
+# block reports, and the repeat-allow shortcut. A BIG-IP keeps one copy
 # per TMM; this file models one.
 source [file join [file dirname [info script]] common_harness.tcl]
 
@@ -413,7 +413,7 @@ reset
 score_in_table 6.6.6.6 90 0
 assert {[VALIDATE_CONNECTION 6.6.6.6] eq "0" && [VALIDATE_LOGIN 6.6.6.6] eq "0"} "and a denied address gets 0 from both"
 
-# --- the fast path: a repeat allow without the full check ---------------------
+# --- the repeat-allow shortcut: an allow without the full check ----------
 # One full check that allows ip on its score, from a table entry age seconds old.
 proc allowed_once {ip {age 0}} {
     score_in_table $ip 20 $age
@@ -421,7 +421,8 @@ proc allowed_once {ip {age 0}} {
     set ::CLASS_CALLS [list]
     set ::TABLE_CALLS 0
 }
-# The full check matches the whitelist on every path a fast allow could take.
+# The full check matches the whitelist on every path the repeat-allow
+# shortcut could take.
 proc full_check_ran {ip} {
     set ::CLASS_CALLS [list]
     VALIDATE_CONNECTION $ip
@@ -446,7 +447,7 @@ set v [VALIDATE_CONNECTION 1.2.3.4]
 rename clock ""
 rename _clock clock
 assert {$v eq "1" && $::CLOCK_READS == 1 && $::TABLE_CALLS == 0 && [llength $::CLASS_CALLS] == 0} \
-    "a fast allow reads the clock once, with no table command or list match"
+    "a repeat-allow shortcut allow reads the clock once, with no table command or list match"
 
 reset
 allowed_once 1.2.3.4
@@ -543,7 +544,7 @@ assert {[info exists static::MIDEYE_SHIELD_tmm_allow_until(2001:db8::7%3)]} \
     "an address with a route domain is kept as the connection gives it"
 assert {![full_check_ran 2001:db8::7%3]} "so its next connection skips the full check"
 
-# A fast allow counts as the full check would have: a request, a cache hit
+# A repeat-allow shortcut allow counts as the full check would have: a request, a cache hit
 # and an allow on its score, added with this TMM's other counts.
 reset
 allowed_once 1.2.3.4
@@ -554,7 +555,7 @@ _HOUSEKEEP $::NOW
 set moved {}
 foreach {k v} [GET_STATS] { if { $v != 0 } { lappend moved $k $v } }
 assert {$moved eq {stat_requests 3 stat_cache_hits 3 stat_allowed_score 3} && [llength [GET_STATS]] == 54} \
-    "fast allows count as requests, cache hits and allows on their score, under the same keys: $moved"
+    "repeat-allow shortcut allows count as requests, cache hits and allows on their score, under the same keys: $moved"
 advance 1
 _HOUSEKEEP $::NOW
 assert {[tbl stat_requests] == 3} "and are added once"
@@ -562,7 +563,7 @@ assert {[tbl stat_requests] == 3} "and are added once"
 reset
 score_in_table 1.2.3.4 20 0
 set err [with_tcl84_incr { VALIDATE_CONNECTION 1.2.3.4; VALIDATE_CONNECTION 1.2.3.4; advance 1; VALIDATE_CONNECTION 1.2.3.4 }]
-assert {$err eq ""} "a fast allow's count follows the housekeeping that creates it: $err"
+assert {$err eq ""} "a repeat-allow shortcut allow's count follows the housekeeping that creates it: $err"
 
 reset
 VALIDATE_CONNECTION 5.6.7.8

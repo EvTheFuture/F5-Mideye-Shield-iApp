@@ -58,6 +58,7 @@ proc reset {} {
     array unset ::TBL
     array unset ::TBL_EXP
     reset_tmm
+    set static::MIDEYE_SHIELD_log_debug 0
     array unset ::ON_POLL
     unset -nocomplain ::ON_REQUEST
     set ::LOGS     [list]
@@ -95,10 +96,10 @@ proc cache {ip score age} {
 }
 
 # --- settings fall back to their defaults -------------------------------------
-# The harness ran RULE_INIT with every placeholder unsubstituted.
+# The harness ran the settings rule's RULE_INIT with every placeholder unsubstituted.
 assert {$static::MIDEYE_SHIELD_api_timeout == 2500 && $static::MIDEYE_SHIELD_pending_poll_interval == 100} \
     "RULE_INIT replaces a non-numeric answer with the form default"
-eval [string map {__pending__poll_interval__ 0 __api__timeout__ 4000 __score__hard_deny__ 0} $::EVENT_BODY(RULE_INIT)]
+eval [string map {__pending__poll_interval__ 0 __api__timeout__ 4000 __score__hard_deny__ 0} $::EVENT_BODY(MIDEYE_SHIELD_SETTINGS,RULE_INIT)]
 assert {$static::MIDEYE_SHIELD_pending_poll_interval == 100} "a poll interval of 0 falls back, so no wait can divide by zero"
 assert {$static::MIDEYE_SHIELD_api_timeout == 4000} "a valid answer is kept"
 assert {$static::MIDEYE_SHIELD_score_hard_deny == 0} "a threshold of 0 is valid"
@@ -112,6 +113,23 @@ unset ::tcl_platform(osVersion)
 assert {![catch { eval $::EVENT_BODY(RULE_INIT) }] && $static::MIDEYE_SHIELD_platform_running eq ""} \
     "with no osVersion, RULE_INIT completes and the running version is not known"
 set ::tcl_platform(osVersion) "21.1.0"
+
+# Each unit reads its own hostname when the rule loads, so an HA peer that got
+# the rule text by config sync reports under its own name.
+set machine_before $::tcl_platform(machine)
+set ::tcl_platform(machine) "bigip-unit-2.example.net"
+eval $::EVENT_BODY(RULE_INIT)
+assert {$static::MIDEYE_SHIELD_traffic_device_hostname eq "bigip-unit-2.example.net"} \
+    "RULE_INIT takes this unit's hostname from TMM's machine"
+unset ::tcl_platform(osVersion)
+eval $::EVENT_BODY(RULE_INIT)
+assert {$static::MIDEYE_SHIELD_traffic_device_hostname eq "bigip-unit-2.example.net"} \
+    "with no osVersion, the hostname is still read"
+set ::tcl_platform(osVersion) "21.1.0"
+unset ::tcl_platform(machine)
+assert {![catch { eval $::EVENT_BODY(RULE_INIT) }] && $static::MIDEYE_SHIELD_traffic_device_hostname eq ""} \
+    "with no machine, RULE_INIT completes and the hostname is left to the runtime fallback"
+set ::tcl_platform(machine) $machine_before
 
 # --- a cold cache fetches once and caches the score with its time -------------
 reset
@@ -138,16 +156,15 @@ proc platform {version build modules running} {
     set static::MIDEYE_SHIELD_platform_modules $modules
     set static::MIDEYE_SHIELD_platform_running $running
 }
-set static::MIDEYE_SHIELD_iapp_version       "1.0.6"
 set static::MIDEYE_SHIELD_traffic_sensor_id  "bigip-1"
 platform 17.1.1.3 0.0.5 {apm ltm} 17.1.1.3
 set BIGIP "BIG-IP/17.1.1.3-0.0.5 (apm; ltm)"
 reset
 _VALIDATE 1.2.3.4 300
-assert {[header [lindex $::REQUESTS 0] "User-Agent"] eq "MideyeShield-iApp/1.0.6 (bigip-1) $BIGIP"} \
+assert {[header [lindex $::REQUESTS 0] "User-Agent"] eq "MideyeShield-iApp/__iapp_version__ (bigip-1) $BIGIP"} \
     "the token request says which template version runs on which sensor and platform"
 assert {[header [lindex $::REQUESTS 0] "Authorization"] eq ""} "the token request carries no bearer token"
-assert {[header [lindex $::REQUESTS 1] "User-Agent"] eq "MideyeShield-iApp/1.0.6 (bigip-1) $BIGIP"} \
+assert {[header [lindex $::REQUESTS 1] "User-Agent"] eq "MideyeShield-iApp/__iapp_version__ (bigip-1) $BIGIP"} \
     "so does the score request"
 assert {[string match "Bearer eyJ*" [header [lindex $::REQUESTS 1] "Authorization"]]} \
     "and the score request carries the bearer token in the same header list"
@@ -156,23 +173,23 @@ set static::MIDEYE_SHIELD_traffic_sensor_id       ""
 set static::MIDEYE_SHIELD_traffic_device_hostname "bigip-lab.example.com"
 reset
 _VALIDATE 1.2.3.4 300
-assert {[header [lindex $::REQUESTS 1] "User-Agent"] eq "MideyeShield-iApp/1.0.6 (bigip-lab.example.com) $BIGIP"} \
-    "without a sensor id setting the deploy-time hostname names the sensor"
+assert {[header [lindex $::REQUESTS 1] "User-Agent"] eq "MideyeShield-iApp/__iapp_version__ (bigip-lab.example.com) $BIGIP"} \
+    "without a sensor id setting the unit's hostname names the sensor"
 
 set static::MIDEYE_SHIELD_traffic_sensor_id "sensor \"one\" <x>;\y"
 reset
 _VALIDATE 1.2.3.4 300
-assert {[header [lindex $::REQUESTS 1] "User-Agent"] eq "MideyeShield-iApp/1.0.6 (sensor one xy) $BIGIP"} \
+assert {[header [lindex $::REQUESTS 1] "User-Agent"] eq "MideyeShield-iApp/__iapp_version__ (sensor one xy) $BIGIP"} \
     "a free-text sensor id is reduced to header-safe characters"
 
 set static::MIDEYE_SHIELD_traffic_sensor_id "();"
-assert {[_USER_AGENT] eq "MideyeShield-iApp/1.0.6 $BIGIP"} \
+assert {[_USER_AGENT] eq "MideyeShield-iApp/__iapp_version__ $BIGIP"} \
     "with no sensor id left, the platform follows the template version"
 set static::MIDEYE_SHIELD_traffic_sensor_id       "bigip-1"
 set static::MIDEYE_SHIELD_traffic_device_hostname ""
 
 # --- the platform: configured, checked against what runs ----------------------
-set UA "MideyeShield-iApp/1.0.6 (bigip-1)"
+set UA "MideyeShield-iApp/__iapp_version__ (bigip-1)"
 platform 17.1.1.3 0.0.5 {} 17.1.1.3
 assert {[_USER_AGENT] eq "$UA BIG-IP/17.1.1.3-0.0.5"} \
     "with no module read, the modules' parenthesis is left out"
@@ -203,7 +220,7 @@ assert {[_USER_AGENT] eq "$UA BIG-IP (apm)"} \
 
 # Shield keeps the first 256 characters; a cut there would split a module name.
 set static::MIDEYE_SHIELD_traffic_sensor_id [string repeat s 200]
-set modules {afm apm asm avr cgnat dos fps gtm ilx lc ltm pem sslo swg urldb}
+set modules {afm apm asm avr dos fps gtm ilx ltm pem sslo swg urldb}
 platform 17.1.1.3 0.0.5 $modules 17.1.1.3
 set ua [_USER_AGENT]
 assert {[string length $ua] == 256 && [string match "*(afm; apm; *; urldb)" $ua]} \

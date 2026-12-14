@@ -355,7 +355,8 @@ proc http_req {args} {
      set e "option ${n} value must be integer"
      break
     }
-    set $opt $v
+    #changed from upstream 'set $opt $v', on which mcpd logs a warning at each load
+    set [set opt] $v
    }
   }
 

@@ -28,7 +28,10 @@ proc call {target args} {
 
 # COMMON first: TRAFFIC calls into it, and sourcing the real thing keeps those
 # calls from drifting into stub copies.
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_SETTINGS.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_COMMON.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_EVENT_BUFFER.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_TRAFFIC_LIB.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_TRAFFIC.tcl]
 
 # A test that replaces one of the sourced procs does so itself, so every stub

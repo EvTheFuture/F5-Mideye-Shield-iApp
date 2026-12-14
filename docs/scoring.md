@@ -1,7 +1,9 @@
 # Scoring and blocking
 
 `MIDEYE_SHIELD_CONNECTION` and `MIDEYE_SHIELD_APM` check each client address
-against Shield. Both call the same check in `MIDEYE_SHIELD_COMMON`.
+against Shield. Both call the same check in `MIDEYE_SHIELD_COMMON`. The name
+of the deployed rule ends in the version of the iApp, such as
+`MIDEYE_SHIELD_COMMON_1_0_8`. `tmsh list ltm rule` shows it.
 
 ## Where the check runs
 
@@ -98,10 +100,14 @@ came. The counters stay on the device.
 
 No tool or page reads them for you. Call `GET_STATS` from an iRule of your
 own. The path names the Application Service's folder, here `<service>` in
-`/Common`:
+`/Common`. The rule name ends in the iApp version, with the dots written as
+underscores, such as `MIDEYE_SHIELD_COMMON_1_0_8`. The name changes at every
+upgrade. Remove the call before an upgrade, and add it back with the new name as
+part of the upgrade. BIG-IP deletes the old rule even while your iRule still
+calls it, and each connection that then reaches the call is reset.
 
 ```tcl
-foreach { K V } [call /Common/<service>.app/MIDEYE_SHIELD_COMMON::GET_STATS] {
+foreach { K V } [call /Common/<service>.app/MIDEYE_SHIELD_COMMON_<version>::GET_STATS] {
     log local0.info "$K $V"
 }
 ```

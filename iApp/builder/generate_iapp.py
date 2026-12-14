@@ -10,7 +10,7 @@
 #     iApp implementation block
 #
 # The script also cross-checks the static:: variables declared in the
-# RULE_INIT event of MIDEYE_SHIELD_COMMON against the settings definition,
+# RULE_INIT event of MIDEYE_SHIELD_SETTINGS against the settings definition,
 # and warns if either side has an entry that the other lacks.
 #
 # Usage:
@@ -36,11 +36,11 @@ import re
 import sys
 
 
-# Name of the "common" iRule that owns the RULE_INIT static variable
+# Name of the settings iRule that owns the RULE_INIT static variable
 # declarations. Only this iRule is scanned for settings.
-COMMON_RULE_FILENAME = "MIDEYE_SHIELD_COMMON.tcl"
+SETTINGS_RULE_FILENAME = "MIDEYE_SHIELD_SETTINGS.tcl"
 
-# Static variable prefix used in the common iRule. The settings 'name' field
+# Static variable prefix used in the settings iRule. The settings 'name' field
 # in iapp-settings.json must match the suffix after this prefix.
 STATIC_VAR_PREFIX = "static::MIDEYE_SHIELD_"
 
@@ -102,6 +102,9 @@ CERT_CHECK_RULE_NAME = "MIDEYE_SHIELD_CERT_CHECK"
 # the version being stamped. Upper-case so it can never match an iRule's
 # __lower_case__ placeholder, which deployment resolves instead.
 BUILD_VERSION_TOKEN = "__IAPP_BUILD_VERSION__"
+# The same version as a rule-name suffix, such as _1_0_8. Library rule names
+# carry it, so an upgrade never reuses a name (BIG-IP keeps the old proc body).
+BUILD_VERSION_SUFFIX_TOKEN = "__IAPP_BUILD_VERSION_SUFFIX__"
 
 INTERNAL_SUBSTITUTIONS = [
     {
@@ -119,8 +122,8 @@ INTERNAL_SUBSTITUTIONS = [
             "# tmsh::pwd returns the app-folder path at deploy time, e.g.",
             "#   /Common/MIDEYE_SHIELD.app",
             "# We strip the leading slash so that callers can prefix it with",
-            "# their own /, e.g.  call /__partition__/MIDEYE_SHIELD_COMMON::...",
-            "# becomes  call /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_COMMON::...",
+            "# their own /, e.g.  call /__partition__/MIDEYE_SHIELD_COMMON_<version>::...",
+            "# becomes  call /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_COMMON_<version>::...",
             "set _partition [string trimleft [tmsh::pwd] \"/\"]",
         ],
     },
@@ -159,7 +162,7 @@ INTERNAL_SUBSTITUTIONS = [
             "# Optional iApp fields that are hidden do not exist as variables, so",
             "# every read is guarded with [info exists] (per F5 iApp guidance).",
             "if { [info exists ::hssr__mode] && $::hssr__mode eq \"install\" } {",
-            '    set _hssr_irule "/${_partition}/' + HSSR_RULE_NAME + '"',
+            '    set _hssr_irule "/${_partition}/' + HSSR_RULE_NAME + BUILD_VERSION_SUFFIX_TOKEN + '"',
             "} elseif { [info exists ::hssr__irule] } {",
             "    set _hssr_irule $::hssr__irule",
             "} else {",
@@ -168,30 +171,6 @@ INTERNAL_SUBSTITUTIONS = [
             "# It lands unescaped in call statements, so it must be a plain path.",
             "if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_irule] } {",
             "    error \"MIDEYE_SHIELD: the HSSR iRule '$_hssr_irule' is not a full path such as /Common/HSSR\"",
-            "}",
-        ],
-    },
-    {
-        "placeholder": "__device_hostname__",
-        "tcl_var": "_device_hostname",
-        "setup_code": [
-            "# Default sensor id. Each unit of an HA pair resolves its own hostname:",
-            "# the sensor is the box that saw the request, not the cluster. Guarded,",
-            "# because an optional telemetry label must never fail a deployment.",
-            "set _device_hostname \"\"",
-            "# Not known: an empty hostname; the warning below says so, and TRAFFIC uses its runtime hostname.",
-            "if { [catch {",
-            "    set _gs [lindex [tmsh::get_config /sys global-settings] 0]",
-            "    set _device_hostname [tmsh::get_field_value $_gs hostname]",
-            "}] } {",
-            "    set _device_hostname \"\"",
-            "}",
-            "if { $_device_hostname eq \"\" } {",
-            "    # A warning, not a failure: the TRAFFIC iRule falls back to its",
-            "    # runtime hostname. It must not be silent, though - and neither",
-            "    # way of saying so may be what fails the deployment instead.",
-            "    catch { puts \"MIDEYE_SHIELD: device hostname unresolved; traffic source id falls back to the runtime hostname\" }",
-            "    catch { tmsh::log \"MIDEYE_SHIELD iApp: device hostname unresolved at deploy time\" }",
             "}",
         ],
     },
@@ -212,6 +191,20 @@ INTERNAL_SUBSTITUTIONS = [
             "}",
             "if { ![regexp {^/[A-Za-z0-9_.~/-]+$} $_hssr_helper_vs] } {",
             "    error \"MIDEYE_SHIELD: the HSSR helper Virtual Server '$_hssr_helper_vs' is not a full path such as /Common/HSSR-helper-vs\"",
+            "}",
+            "# Existing mode: a missing HSSR iRule or helper stops the deploy; a read that fails otherwise is not known.",
+            "if { !([info exists ::hssr__mode] && $::hssr__mode eq \"install\") } {",
+            "    foreach {_hssr_kind _hssr_path _hssr_what} [list rule $_hssr_irule \"HSSR iRule\" virtual $_hssr_helper_vs \"HSSR helper Virtual Server\"] {",
+            "        if { [string first \"/${_partition}/\" $_hssr_path] == 0 } {",
+            "            error \"MIDEYE_SHIELD: the $_hssr_what $_hssr_path is one of this Application Service's own objects, and a reconfigure in existing mode removes it. Enter the path of an $_hssr_what outside this Application Service, or choose 'Install an HSSR helper for me'.\"",
+            "        }",
+            "        if { [catch { tmsh::get_config ltm $_hssr_kind $_hssr_path } _err] } {",
+            "            if { [string match \"*01020036*was not found*\" $_err] } {",
+            "                error \"MIDEYE_SHIELD: the $_hssr_what $_hssr_path does not exist on this BIG-IP. Enter the path of an $_hssr_what that does, or choose 'Install an HSSR helper for me'.\"",
+            "            }",
+            "            puts \"MIDEYE_SHIELD: could not check that the $_hssr_what $_hssr_path exists ($_err). The deploy continues.\"",
+            "        }",
+            "    }",
             "}",
         ],
     },
@@ -552,10 +545,10 @@ def discover_irules(rules_dir):
     return files
 
 
-def extract_rule_init_statics(common_rule_path):
+def extract_rule_init_statics(settings_rule_path):
     # Extract every static:: variable assignment from the RULE_INIT event
-    # block of the common iRule. Returns a list of (varname, value_string).
-    content = read_file(common_rule_path)
+    # block of the settings iRule. Returns a list of (varname, value_string).
+    content = read_file(settings_rule_path)
 
     # Find the RULE_INIT { ... } block
     # We need brace-aware matching because the block contains nested braces.
@@ -563,7 +556,7 @@ def extract_rule_init_statics(common_rule_path):
 
     if match is None:
         raise ValueError(
-            f"No RULE_INIT event found in {common_rule_path}"
+            f"No RULE_INIT event found in {settings_rule_path}"
         )
 
     # Walk forward from match.end() counting braces until we reach depth 0
@@ -583,7 +576,7 @@ def extract_rule_init_statics(common_rule_path):
 
     if depth != 0:
         raise ValueError(
-            f"Unbalanced braces in RULE_INIT block of {common_rule_path}"
+            f"Unbalanced braces in RULE_INIT block of {settings_rule_path}"
         )
 
     # The block contents are from start to pos-1 (excluding closing brace)
@@ -633,6 +626,7 @@ def build_setting_entries(settings):
                 "default_when_absent": field.get("default_when_absent", False),
                 "optional": field.get("optional", None),
                 "validator": field.get("validator", None),
+                "irule": field.get("irule", None),
             }
 
             result.append(entry)
@@ -707,7 +701,7 @@ def cross_check(statics, setting_entries, strict):
     for name in missing_in_settings:
         sys.stderr.write(
             f"WARNING: '{name}' is declared in RULE_INIT of "
-            f"{COMMON_RULE_FILENAME} but has no entry in the iApp settings. "
+            f"{SETTINGS_RULE_FILENAME} but has no entry in the iApp settings. "
             f"The iApp will not allow administrators to configure it.\n"
         )
         had_warnings = True
@@ -716,7 +710,7 @@ def cross_check(statics, setting_entries, strict):
         sys.stderr.write(
             f"WARNING: '{name}' is defined in the iApp settings but has no "
             f"matching 'set {STATIC_VAR_PREFIX}{name}' line in the "
-            f"RULE_INIT event of {COMMON_RULE_FILENAME}. The iApp form value "
+            f"RULE_INIT event of {SETTINGS_RULE_FILENAME}. The iApp form value "
             f"will be silently ignored.\n"
         )
         had_warnings = True
@@ -738,6 +732,10 @@ def cross_check(statics, setting_entries, strict):
 
 
 # tmsh names an object from the folder it reads: inside it relative, from / without the leading slash.
+def _indent(lines, n):
+    return [" " * n + line for line in lines]
+
+
 def _vs_full_tcl(var):
     return (f'if {{ [string index ${var} 0] ne "/" }} '
             f'{{ if {{ $vr_f eq "/" }} {{ set {var} /${var} }} else {{ set {var} $vr_f/${var} }} }}')
@@ -749,9 +747,101 @@ def _vs_clean_tcl(var):
             f'[string map [list "\\t" " " "\\r" " " "\\n" " "] ${var}]] 0 199] ". "]')
 
 
+ATTACH_IRULES = ("CONNECTION", "TRAFFIC", "APM")
+_PROFILE_KINDS = ("http", "fasthttp", "tcp", "fastl4", "udp", "access")
+
+
+# Starts the facts the two readers leave: vr_facts(path) = {rules profile_kinds ip_protocol app_service},
+# vr_unread(path) for a Virtual Server they could not tell, vr_punk(path) for one with a profile they could not
+# place, and vr_kfail for a profile kind they could not list.
+def _vs_facts_init_tcl():
+    return [
+        "array unset vr_facts",
+        "array set vr_facts {}",
+        "array unset vr_punk",
+        "array set vr_punk {}",
+        "array unset vr_unread",
+        "array set vr_unread {}",
+        "set vr_kfail [list]",
+        "array unset vr_fk",
+        "array set vr_fk {}",
+        "foreach vr_k {" + " ".join(_PROFILE_KINDS) + "} { set vr_fk($vr_k) [list] }",
+    ]
+
+
+# Lists the profiles of each kind in the folder the Tcl is in. A kind that cannot be listed goes to vr_kfail.
+def _vs_kinds_read_tcl(kinds):
+    full = _vs_full_tcl("vr_n")
+    return [
+        "foreach vr_k {" + " ".join(kinds) + "} {",
+        "    set vr_mod ltm",
+        '    if { $vr_k eq "access" } { set vr_mod apm }',
+        "    # Not known: a kind that cannot be listed leaves the iRules that need it unread.",
+        "    if { [catch {",
+        "        foreach vr_o [tmsh::get_config /$vr_mod profile $vr_k recursive] {",
+        "            set vr_n [tmsh::get_name $vr_o]",
+        "            " + full,
+        "            lappend vr_fk($vr_k) $vr_n",
+        "        }",
+        "    }] } { lappend vr_kfail $vr_k }",
+        "}",
+    ]
+
+
+# Reads the rules, app-service and ip-protocol of $vr_o, with names made full paths from folder vr_f.
+# Only "field not present" means empty: any other error leaves vr_bad set.
+def _vs_fields_tcl():
+    full = _vs_full_tcl("vr_n")
+    return [
+        "set vr_bad 0",
+        "set vr_rules [list]",
+        "if { [catch { set vr_rules [tmsh::get_field_value $vr_o rules] } vr_re] } {",
+        "    set vr_rules [list]",
+        '    if { ![string match "*field not present*" $vr_re] } { set vr_bad 1 }',
+        "}",
+        "set vr_rl [list]",
+        "foreach vr_r $vr_rules {",
+        "    set vr_n $vr_r",
+        "    " + full,
+        "    lappend vr_rl $vr_n",
+        "}",
+        'set vr_app ""',
+        "if { [catch { set vr_app [tmsh::get_field_value $vr_o app-service] } vr_ae] } {",
+        '    set vr_app ""',
+        '    if { ![string match "*field not present*" $vr_ae] } { set vr_bad 1 }',
+        "}",
+        'set vr_ipp ""',
+        "# Not known: without its IP protocol the Virtual Server is unread.",
+        "if { [catch { set vr_ipp [tmsh::get_field_value $vr_o ip-protocol] }] } { set vr_bad 1 }",
+    ]
+
+
+# Turns a Virtual Server read into its fact: vr_v is {path rules profiles full_rules ip_protocol app_service unread
+# profiles_unknown}.
+def _vs_fact_tcl():
+    return [
+        "set vr_pk [list]",
+        "foreach vr_k {" + " ".join(_PROFILE_KINDS) + "} {",
+        "    foreach vr_o [lindex $vr_v 2] {",
+        "        if { [lsearch -exact $vr_fk($vr_k) $vr_o] >= 0 } {",
+        "            lappend vr_pk $vr_k",
+        "            break",
+        "        }",
+        "    }",
+        "}",
+        "if { [lindex $vr_v 6] } {",
+        "    set vr_unread($vr_n) 1",
+        "} else {",
+        "    set vr_facts($vr_n) [list [lindex $vr_v 3] $vr_pk [lindex $vr_v 4] [lindex $vr_v 5]]",
+        "    if { [lindex $vr_v 7] } { set vr_punk($vr_n) 1 }",
+        "}",
+    ]
+
+
 # The read both form blocks of the Virtual Server list run. Each partition is read in its own catch,
 # so one the user cannot read leaves the others listed and names its error. Leaves vr_listed
-# (full path -> 1 with MIDEYE_SHIELD_TRAFFIC, 0 without), vr_notread, vr_err and vr_read.
+# (full path -> 1 with MIDEYE_SHIELD_TRAFFIC, 0 without), vr_notread, vr_err and vr_read, and the
+# facts of _vs_facts_init_tcl for the attach fit check.
 # The blocks may share one interpreter: every variable is set afresh.
 def vs_read_tcl():
     full = _vs_full_tcl("vr_n")
@@ -765,6 +855,7 @@ def vs_read_tcl():
         'set vr_err ""',
         "set vr_read 0",
         "set vr_folders [list]",
+        *_vs_facts_init_tcl(),
         "# Not known: without the partition list everything is read from /.",
         "catch { foreach vr_o [tmsh::get_config /auth partition] { lappend vr_folders /[tmsh::get_name $vr_o] } }",
         "if { [llength $vr_folders] == 0 } { set vr_folders [list /] }",
@@ -785,11 +876,9 @@ def vs_read_tcl():
         "            " + full,
         "            set vr_m $vr_n",
         "            set vr_d [string range $vr_m 0 [string last / $vr_m]]",
-        "            set vr_rules [list]",
-        "            # Not known: a Virtual Server without a rules field has no iRule attached.",
-        "            catch { set vr_rules [tmsh::get_field_value $vr_o rules] }",
         "            set vr_profs [list]",
-        "            # Not known: a Virtual Server whose profiles cannot be read is listed only with the iRule.",
+        "            set vr_pok 0",
+        "            # Not known: a Virtual Server whose profiles cannot be read is listed only with the iRule, and its profiles are unknown.",
         "            catch {",
         "                foreach vr_p [tmsh::get_field_value $vr_o profiles] {",
         "                    set vr_n [lindex $vr_p 1]",
@@ -798,9 +887,12 @@ def vs_read_tcl():
         "                    " + full,
         "                    lappend vr_profs $vr_n",
         "                }",
+        "                set vr_pok 1",
         "            }",
-        "            lappend vr_fv [list $vr_m $vr_rules $vr_profs]",
+        *_indent(_vs_fields_tcl(), 12),
+        "            lappend vr_fv [list $vr_m $vr_rules $vr_profs $vr_rl $vr_ipp $vr_app $vr_bad [expr { !$vr_pok }]]",
         "        }",
+        *_indent(_vs_kinds_read_tcl(_PROFILE_KINDS[1:]), 8),
         "    } vr_e] } {",
         "        lappend vr_notread $vr_f",
         '        if { $vr_err eq "" } { set vr_err $vr_e }',
@@ -814,6 +906,7 @@ def vs_read_tcl():
         "    # Not known: a refused return leaves the Tcl in the folder it read last.",
         "    catch { tmsh::cd $vr_start }",
         "}",
+        "set vr_fk(http) $vr_http",
         "foreach vr_v $vr_vs {",
         "    set vr_n [lindex $vr_v 0]",
         "    # One service of this template per device: a helper in an application folder is its own.",
@@ -827,8 +920,154 @@ def vs_read_tcl():
         "        if { [lsearch -exact $vr_http $vr_o] >= 0 } { set vr_h 1 }",
         "    }",
         "    if { $vr_t || $vr_h } { set vr_listed($vr_n) $vr_t }",
+        *_indent(_vs_fact_tcl(), 4),
         "}",
         _vs_clean_tcl("vr_err"),
+    ]
+
+
+# The deploy's reader. A listing in a deploy returns only the Common Virtual Servers outside application
+# folders, so it reads each path of vr_paths directly. Leaves vr_facts, vr_unread, vr_kfail and vr_err as
+# vs_read_tcl does, vr_gone(path) for a Virtual Server that no longer exists, and vr_read, the number read.
+# A profile outside /Common, or in an application folder, is not in the kind lists: the Virtual Server has unknown
+# profiles. A direct profile read is not measured.
+def vs_read_paths_tcl():
+    full = _vs_full_tcl("vr_n")
+    return [
+        'set vr_start ""',
+        "# Not known: without the starting folder no rule name becomes a full path, and every Virtual Server is unread.",
+        "catch { set vr_start [tmsh::pwd] }",
+        *_vs_facts_init_tcl(),
+        "array unset vr_gone",
+        "array set vr_gone {}",
+        "set vr_read 0",
+        'set vr_err ""',
+        "set vr_pl 0",
+        "if { [catch {",
+        "    tmsh::cd /Common",
+        "    set vr_f /Common",
+        *_indent(_vs_kinds_read_tcl(_PROFILE_KINDS), 4),
+        "    set vr_pl 1",
+        "} vr_e] } {",
+        "    set vr_err $vr_e",
+        "}",
+        'if { $vr_start ne "" } {',
+        "    # Not known: a refused return leaves the Tcl in the folder it read last.",
+        "    catch { tmsh::cd $vr_start }",
+        "}",
+        "set vr_f $vr_start",
+        "foreach vr_path $vr_paths {",
+        '    if { $vr_start eq "" || !$vr_pl } {',
+        "        set vr_unread($vr_path) 1",
+        "        continue",
+        "    }",
+        '    set vr_o ""',
+        "    if { [catch { set vr_o [lindex [tmsh::get_config ltm virtual $vr_path] 0] } vr_e] } {",
+        '        if { [string match "*was not found*" $vr_e] } {',
+        "            set vr_gone($vr_path) 1",
+        "        } else {",
+        "            set vr_unread($vr_path) 1",
+        '            if { $vr_err eq "" } { set vr_err $vr_e }',
+        "        }",
+        "        continue",
+        "    }",
+        '    if { $vr_o eq "" } {',
+        "        set vr_unread($vr_path) 1",
+        "        continue",
+        "    }",
+        *_indent(_vs_fields_tcl(), 4),
+        "    set vr_profs [list]",
+        "    set vr_pok 0",
+        "    set vr_pout 0",
+        "    # Not known: a Virtual Server whose profiles cannot be read has unknown profiles.",
+        "    catch {",
+        "        foreach vr_p [tmsh::get_field_value $vr_o profiles] {",
+        "            set vr_n [lindex $vr_p 1]",
+        "            " + full,
+        '            if { [string first /Common/ $vr_n] != 0 || [string match *.app/* $vr_n] } { set vr_pout 1 }',
+        "            lappend vr_profs $vr_n",
+        "        }",
+        "        set vr_pok 1",
+        "    }",
+        "    set vr_v [list $vr_path $vr_rules $vr_profs $vr_rl $vr_ipp $vr_app $vr_bad [expr { !$vr_pok || $vr_pout }]]",
+        "    set vr_n $vr_path",
+        *_indent(_vs_fact_tcl(), 4),
+        "    if { ![info exists vr_unread($vr_path)] } { incr vr_read }",
+        "}",
+        _vs_clean_tcl("vr_err"),
+    ]
+
+
+# Sets vr_fit(<iRule>,<path>) for each Virtual Server of the reader's facts, one code each, first match wins.
+# A Virtual Server with profiles the reader could not place (vr_punk) leaves only the iRules that need a profile kind unread.
+# vr_own is a glob for the service's folder (*.app in the form). vr_spart is the service's partition,
+# Common when unset: the form runs in /Common and does not know the service.
+def attach_fit_tcl():
+    both = "[lsearch -exact $vr_pk http] >= 0 && [lsearch -exact $vr_pk tcp] >= 0"
+    return [
+        "array unset vr_fit",
+        "array set vr_fit {}",
+        "if { ![info exists vr_spart] } { set vr_spart Common }",
+        "set vr_names [array names vr_facts]",
+        "foreach vr_p [array names vr_unread] { lappend vr_names $vr_p }",
+        "foreach vr_p $vr_names {",
+        "    set vr_part [lindex [split $vr_p /] 1]",
+        "    set vr_have [info exists vr_facts($vr_p)]",
+        "    set vr_unk [info exists vr_punk($vr_p)]",
+        "    set vr_rl [list]",
+        "    set vr_pk [list]",
+        '    set vr_ipp ""',
+        '    set vr_app ""',
+        "    if { $vr_have } {",
+        "        set vr_rl [lindex $vr_facts($vr_p) 0]",
+        "        set vr_pk [lindex $vr_facts($vr_p) 1]",
+        "        set vr_ipp [lindex $vr_facts($vr_p) 2]",
+        "        set vr_app [lindex $vr_facts($vr_p) 3]",
+        "    }",
+        "    foreach vr_i {" + " ".join(ATTACH_IRULES) + "} {",
+        '        set vr_c ""',
+        '        if { $vr_have && $vr_app ne "" && $vr_app ne "none" } { set vr_c owned }',
+        "        set vr_ours 0",
+        "        set vr_copy 0",
+        "        foreach vr_r $vr_rl {",
+        "            if { ![string match */MIDEYE_SHIELD_$vr_i $vr_r] } { continue }",
+        "            if { [string match $vr_own [string range $vr_r 0 [expr { [string last / $vr_r] - 1 }]]] } {",
+        "                set vr_ours 1",
+        "            } else {",
+        "                set vr_copy 1",
+        "            }",
+        "        }",
+        '        if { $vr_c eq "" && $vr_ours } { set vr_c ours }',
+        '        if { $vr_c eq "" && $vr_copy } { set vr_c copy }',
+        '        if { $vr_c eq "" && !$vr_have } { set vr_c unread }',
+        '        if { $vr_c eq "" && $vr_i eq "TRAFFIC" && !(' + both + ") } {",
+        "            foreach vr_k {http tcp} {",
+        "                if { [lsearch -exact $vr_kfail $vr_k] >= 0 } { set vr_c unread }",
+        "            }",
+        "            if { $vr_unk } { set vr_c unread }",
+        "        }",
+        '        if { $vr_c eq "" && $vr_i eq "APM" && [lsearch -exact $vr_pk access] < 0 && ([lsearch -exact $vr_kfail access] >= 0 || $vr_unk) } {',
+        "            set vr_c unread",
+        "        }",
+        '        if { $vr_c eq "" && $vr_spart ne "Common" && $vr_part ne $vr_spart } { set vr_c partition }',
+        '        if { $vr_c eq "" && $vr_i eq "TRAFFIC" && !(' + both + ") } { set vr_c no_http }",
+        '        if { $vr_c eq "" && $vr_i eq "APM" && [lsearch -exact $vr_pk access] < 0 } { set vr_c no_access }',
+        '        if { $vr_c eq "" && $vr_i eq "CONNECTION" && $vr_ipp ne "tcp" } { set vr_c not_tcp }',
+        '        if { $vr_c eq "" } { set vr_c fits }',
+        "        set vr_fit($vr_i,$vr_p) $vr_c",
+        "    }",
+        "}",
+    ]
+
+
+# The deploy's read of the Virtual Servers it may change, run from the service's folder. vr_own is that folder
+# exactly, taken before the reader runs: the reader returns to vr_start.
+def attach_deploy_read_tcl():
+    return [
+        "set vr_own [tmsh::pwd]",
+        "set vr_spart $partition",
+        *vs_read_paths_tcl(),
+        *attach_fit_tcl(),
     ]
 
 
@@ -836,6 +1075,15 @@ def vs_read_tcl():
 def _require_vs_list(sid, entries):
     if not any(e["type"] == "vs_multichoice" for e in entries):
         sys.stderr.write(f"ERROR: section '{sid}' has a vs_status field but no vs_multichoice field.\n")
+        sys.exit(2)
+
+
+# Each attach status line needs the list of its iRule in the same section.
+def _require_attach_list(sid, entry, entries):
+    if not any(e["type"] == "attach_multichoice" and e["irule"] == entry["irule"] for e in entries):
+        sys.stderr.write(
+            f"ERROR: section '{sid}' has an attach_status field but no attach_multichoice field for {entry['irule']}.\n"
+        )
         sys.exit(2)
 
 
@@ -905,6 +1153,7 @@ def build_presentation(setting_entries, meta):
     #   message -> "message field" (used here for read-only version/build date)
     #   vs_multichoice -> "multichoice field" with tcl choices and no default (the Virtual Server list)
     #   vs_status -> "choice field" whose one tcl option says what that list holds or why it is short
+    #   attach_multichoice, attach_status -> the same two for one iRule's attach list (its "irule" key)
     # Reference for the choice syntax:
     #   https://clouddocs.f5.com/api/iapps/choice.html
     #
@@ -961,6 +1210,11 @@ def build_presentation(setting_entries, meta):
             elif etype == "vs_status":
                 _require_vs_list(sid, section_map[sid])
                 elem_lines = _render_vs_status(entry)
+            elif etype == "attach_multichoice":
+                elem_lines = _render_attach_multichoice(entry)
+            elif etype == "attach_status":
+                _require_attach_list(sid, entry, section_map[sid])
+                elem_lines = _render_attach_status(entry)
             elif etype == "string":
                 elem_lines = [_render_string(entry)]
             elif etype == "password":
@@ -1123,6 +1377,136 @@ def _render_vs_status(entry):
         "}",
         'return "[join $vr_say { }]\\t[join $vr_code +]"',
     ])
+    lines.append("    }")
+
+    return lines
+
+
+# Reads the records field of the attach record, as the deploy and the form get it, into key and value pairs (${p}list).
+# Measured (TMOS 21.1): one list element per key, "records KEY {BODY}", BODY being "data VALUE". "records K {B} ..." is read too.
+# "none", an empty value and "records none" are an empty record; a body without data has an empty value.
+def attach_record_parse_tcl(p="rp_"):
+    raw, out, e, k, b, v = (p + x for x in ("raw", "list", "e", "k", "b", "v"))
+    return [
+        f'if {{ [lindex ${raw} 0] eq "records" }} {{ set {raw} [list ${raw}] }}',
+        f"set {out} [list]",
+        f"foreach {e} ${raw} {{",
+        f'    if {{ [lindex ${e} 0] eq "records" }} {{ set {e} [lrange ${e} 1 end] }}',
+        f'    if {{ ${e} eq "none" }} {{ continue }}',
+        f"    foreach {{{k} {b}}} ${e} {{",
+        f'        set {v} ""',
+        f'        if {{ [lindex ${b} 0] eq "data" }} {{ set {v} [lindex ${b} 1] }}',
+        f"        lappend {out} ${k} ${v}",
+        "    }",
+        "}",
+    ]
+
+
+# The form's read and fit check. The service's folder is unknown to the form: *.app is any service's.
+def _attach_read_tcl():
+    return [*vs_read_tcl(), "set vr_own *.app", *attach_fit_tcl()]
+
+
+def _render_attach_multichoice(entry):
+    # The Virtual Servers one iRule fits, and those it is attached to by hand, marked and not ticked.
+    # No default: the GUI ticks what was saved. The GUI groups options by the label text before its
+    # last slash, so the note holds no slash.
+    irule = entry["irule"]
+    lines = [f'    multichoice {entry["field_id"]} display "{entry["display"]}" tcl {{']
+    lines.extend("        " + line for line in _attach_read_tcl())
+    lines.extend("        " + line for line in [
+        "array unset av_att",
+        "array set av_att {}",
+        "# The form takes the service's partition as Common, so it reads that record only.",
+        "# Not known: an unreadable or missing record is empty, so the label says more than is known.",
+        "catch {",
+        "    set av_dg [lindex [tmsh::get_config ltm data-group internal /Common/MIDEYE_SHIELD_ATTACHED] 0]",
+        "    set av_rec_raw [tmsh::get_field_value $av_dg records]",
+        *_indent(attach_record_parse_tcl("av_rec_"), 4),
+        "    foreach {av_rk av_rv} $av_rec_list { set av_att($av_rk) $av_rv }",
+        "}",
+        "set av_lines [list]",
+        "foreach av_p [lsort $vr_names] {",
+        f"    set av_c $vr_fit({irule},$av_p)",
+        f"    set av_mine [expr {{ [info exists av_att($av_p)] && [lsearch -exact [split $av_att($av_p) ,] {irule}] >= 0 }}]",
+        '    if { $av_c eq "fits" || ($av_c eq "ours" && $av_mine) } {',
+        "        lappend av_lines $av_p",
+        '    } elseif { $av_c eq "ours" } {',
+        '        lappend av_lines "$av_p (attached by hand)\\t$av_p"',
+        "    }",
+        "}",
+        'return [join $av_lines "\\n"]',
+    ])
+    lines.append("    }")
+
+    return lines
+
+
+# One option: "<n> offered" and each reason with its count, then the names left out as owned or as a copy.
+# The code after the tab joins what left a Virtual Server out. The text holds no slash (the GUI groups on it).
+def _render_attach_status(entry):
+    # The form never shows "partition": it takes the service's partition as Common. The deploy uses the code.
+    irule = entry["irule"]
+    lines = [f'    choice {entry["field_id"]} display "{entry["display"]}" tcl {{']
+    lines.extend("        " + line for line in _attach_read_tcl())
+    body = [
+        f"set av_i {irule}",
+        "set av_offer 0",
+        "foreach av_c {copy unread owned partition no_http no_access not_tcp} {",
+        "    set av_cnt($av_c) 0",
+        "    set av_who($av_c) [list]",
+        "}",
+        "foreach av_p $vr_names {",
+        "    set av_c $vr_fit($av_i,$av_p)",
+        '    if { $av_c eq "fits" || $av_c eq "ours" } {',
+        "        incr av_offer",
+        "    } else {",
+        "        incr av_cnt($av_c)",
+        "        lappend av_who($av_c) $av_p",
+        "    }",
+        "}",
+        "array set av_word {copy {with a copy} unread unread owned owned partition {in another partition}"
+        " no_http {no HTTP and TCP} no_access {no access profile} not_tcp {not TCP}}",
+        'set av_parts [list "$av_offer offered"]',
+        "set av_code [list]",
+        "foreach av_c {copy unread owned partition no_http no_access not_tcp} {",
+        "    if { $av_cnt($av_c) } {",
+        '        lappend av_parts "$av_cnt($av_c) $av_word($av_c)"',
+        "        lappend av_code $av_c",
+        "    }",
+        "}",
+        'set av_say "[join $av_parts {, }]."',
+        "foreach {av_c av_label} {owned {Owned by another service} copy {Has another copy}} {",
+        "    if { $av_cnt($av_c) == 0 } { continue }",
+        "    set av_names [list]",
+        "    foreach av_p [lsort $av_who($av_c)] {",
+        "        if { [llength $av_names] == 5 } { break }",
+        "        lappend av_names [string map {/ :} [string trimleft $av_p /]]",
+        "    }",
+        "    set av_list [join $av_names {, }]",
+        "    set av_more [expr { $av_cnt($av_c) - [llength $av_names] }]",
+        '    if { $av_more > 0 } { append av_list " and $av_more more" }',
+        '    append av_say " $av_label: $av_list."',
+        "}",
+    ]
+    if irule == "TRAFFIC":
+        body.append(
+            'if { $av_cnt(no_http) } { append av_say " Attach CONNECTION to a Virtual Server without HTTP, and add no profile." }'
+        )
+    body.extend([
+        "if { $vr_read == 0 } {",
+        '    set av_say "Read failed; selected Virtual Servers stay selected: [string map {/ :} $vr_err]."',
+        "    set av_code [list read_failed]",
+        "} elseif { [llength $vr_notread] } {",
+        "    set av_names [list]",
+        "    foreach av_p $vr_notread { lappend av_names [string map {/ :} [string trimleft $av_p /]] }",
+        '    append av_say " Not read: [join $av_names {, }]."',
+        "    set av_code [linsert $av_code 0 partial]",
+        "}",
+        "if { [llength $av_code] == 0 } { set av_code [list ok] }",
+        'return "$av_say\\t[join $av_code +]"',
+    ])
+    lines.extend("        " + line for line in body)
     lines.append("    }")
 
     return lines
@@ -1297,6 +1681,10 @@ def build_subst_map_entries(setting_entries):
     return " \\\n    ".join(parts)
 
 
+def version_suffix(version):
+    return "_" + version.replace(".", "_")
+
+
 def build_internal_setup_code(version):
     # Build the block of TCL code that runs before the iRule substitution.
     # Emitted into the implementation block at the __IAPP_INTERNAL_SETUP__
@@ -1333,7 +1721,12 @@ def build_internal_setup_code(version):
     ]
 
     for entry in INTERNAL_SUBSTITUTIONS:
-        lines.extend(line.replace(BUILD_VERSION_TOKEN, version) for line in entry["setup_code"])
+        lines.extend(
+            line.replace(BUILD_VERSION_TOKEN, version).replace(
+                BUILD_VERSION_SUFFIX_TOKEN, version_suffix(version)
+            )
+            for line in entry["setup_code"]
+        )
         # Blank line between blocks for readability
         lines.append("")
 
@@ -1416,13 +1809,29 @@ def inject_iapp_version(body, version):
 # drops every other comment line and blank line. The source stays readable.
 MCP_STRING_LIMIT = 65535
 
-# Substitution can grow a body (an API URL, a hostname), so leave room.
-RULE_BODY_LIMIT = MCP_STRING_LIMIT - 2048
+# Deploy-time substitution grows a body: each placeholder becomes a path. The
+# build measures a body with a path this long and keeps DEPLOYED_MARGIN below the
+# limit for form answers; the deploy checks the real size.
+ASSUMED_PARTITION_LENGTH = 40
+DEPLOYED_MARGIN = 1000
 
 STRIP_NOTICE = (
     "# Comments are stripped from this deployed copy: tmsh refuses a rule over\n"
     "# 65535 characters. The commented source is in the repository."
 )
+
+
+def deployed_size(body, version):
+    # Length of a stripped body after deploy-time substitution with a path of
+    # ASSUMED_PARTITION_LENGTH characters. Form placeholders keep their own length.
+    path = "x" * ASSUMED_PARTITION_LENGTH
+    hssr = "/" + path + "/" + HSSR_RULE_NAME + (version_suffix(version) if version else "")
+
+    return len(
+        body.replace("__base_partition__", path)
+        .replace("__partition__", path)
+        .replace("__hssr_irule__", hssr)
+    )
 
 
 def strip_comments(body):
@@ -1438,6 +1847,70 @@ def strip_comments(body):
     header = lines[:i]
     code = [l for l in lines[i:] if not (l.lstrip().startswith("#") or l.strip() == "")]
     return "\n".join(header + [STRIP_NOTICE, ""] + code)
+
+
+PROC_PATTERN = re.compile(r"^proc\s", re.MULTILINE)
+EVENT_PATTERN = re.compile(r"^\s*when\s+(\w+)", re.MULTILINE)
+RULE_NAME_PREFIX = "MIDEYE_SHIELD_"
+LIBRARY_CALL_PATTERN = re.compile(r"/__partition__/" + RULE_NAME_PREFIX + r"([A-Za-z0-9_]+)(?:(::)|(?![A-Za-z0-9_]))")
+
+
+def classify_rules(rule_paths):
+    # Rule stem -> "library" (has procs, no event but RULE_INIT), "attached"
+    # (has an event other than RULE_INIT, no proc) or "settings" (neither).
+    roles = {}
+
+    for path in rule_paths:
+        filename = os.path.basename(path)
+        stem = filename[:-4] if filename.endswith(".tcl") else filename
+        body = read_file(path)
+        has_proc = PROC_PATTERN.search(body) is not None
+        has_event = any(e != "RULE_INIT" for e in EVENT_PATTERN.findall(body))
+
+        if has_proc and has_event:
+            sys.stderr.write(
+                f"ERROR: {filename} defines a proc and also has an event "
+                f"other than RULE_INIT. A rule is either a library (procs) "
+                f"or attached to a Virtual Server (events), never both.\n"
+            )
+            sys.exit(9)
+
+        roles[stem] = "library" if has_proc else "attached" if has_event else "settings"
+
+    return roles
+
+
+def library_names(roles):
+    return {
+        stem[len(RULE_NAME_PREFIX):]
+        for stem, role in roles.items()
+        if role == "library" and stem.startswith(RULE_NAME_PREFIX)
+    }
+
+
+def version_call_paths(filename, body, libraries, suffix):
+    # Point every call path at this build's copy of the library.
+    def _rewrite(match):
+        name = match.group(1)
+        is_call = match.group(2) is not None
+
+        if not is_call:
+            # A path in a comment: only a library gets the suffix.
+            if name not in libraries:
+                return match.group(0)
+
+            return f"/__partition__/{RULE_NAME_PREFIX}{name}{suffix}"
+
+        if name not in libraries:
+            sys.stderr.write(
+                f"ERROR: {filename} calls /__partition__/{RULE_NAME_PREFIX}{name}::, "
+                f"which is not a library iRule of this build.\n"
+            )
+            sys.exit(9)
+
+        return f"/__partition__/{RULE_NAME_PREFIX}{name}{suffix}::"
+
+    return LIBRARY_CALL_PATTERN.sub(_rewrite, body)
 
 
 def build_irule_bodies(rule_files, bundled_files=None, version=None):
@@ -1462,13 +1935,23 @@ def build_irule_bodies(rule_files, bundled_files=None, version=None):
     var_map = {}
     bundled_var_map = {}
 
-    def _check_size(filename, body):
-        if len(body) > RULE_BODY_LIMIT:
+    ceiling = MCP_STRING_LIMIT - DEPLOYED_MARGIN
+
+    def _check_size(filename, body, substituted=False):
+        size = deployed_size(body, version) if substituted else len(body)
+
+        if size > ceiling:
+            what = (
+                f"{size} characters after deploy-time substitution with a "
+                f"{ASSUMED_PARTITION_LENGTH}-character partition path"
+                if substituted
+                else f"{size} characters as embedded"
+            )
             sys.stderr.write(
-                f"ERROR: {filename} is {len(body)} characters as embedded. "
+                f"ERROR: {filename} is {what}. "
                 f"tmsh refuses a rule body over {MCP_STRING_LIMIT} and "
                 f"substitution adds to it, so the ceiling here is "
-                f"{RULE_BODY_LIMIT}. Split the iRule.\n"
+                f"{ceiling}. Split the iRule.\n"
             )
             sys.exit(5)
 
@@ -1504,15 +1987,27 @@ def build_irule_bodies(rule_files, bundled_files=None, version=None):
             sys.exit(4)
 
     # ----- Main iRules (substituted) -----
+    # Pass 1 checks every source, so the brace and quote exits win over the
+    # role exit. Pass 2 versions the call paths and builds the embedded copy.
+    sources = []
+
     for path in rule_files:
         filename = os.path.basename(path)
+        body = read_file(path)
+        _check_body(filename, body)
+        sources.append((filename, body))
+
+    libraries = library_names(classify_rules(rule_files))
+    suffix = version_suffix(version) if version is not None else ""
+
+    for filename, body in sources:
         rule_name = filename[:-4] if filename.endswith(".tcl") else filename
 
         var_name = "_BODY_" + rule_name
         var_map[rule_name] = var_name
 
-        body = read_file(path)
-        _check_body(filename, body)
+        if version is not None:
+            body = version_call_paths(filename, body, libraries, suffix)
 
         # Inject the iApp build version into the embedded copy only. The
         # source file on disk is untouched; the iRule keeps its own version.
@@ -1523,7 +2018,7 @@ def build_irule_bodies(rule_files, bundled_files=None, version=None):
         # with an unbalanced brace is gone, and the size is what tmsh sees.
         body = strip_comments(body)
         _check_body(filename, body)
-        _check_size(filename, body)
+        _check_size(filename, body, substituted=True)
 
         block = (
             f"# ----- iRule body: {rule_name} -----\n"
@@ -1560,31 +2055,88 @@ def build_irule_bodies(rule_files, bundled_files=None, version=None):
     return "\n".join(blocks), var_map, bundled_var_map
 
 
-def build_irule_create_calls(var_map, bundled_var_map=None):
+def build_irule_create_calls(var_map, bundled_var_map=None, roles=None, version=None):
     # Emit the TCL that creates each iRule.
     #
-    # Main rules: apply the _SUBST_MAP, then tmsh::create. The iApp framework
+    # Main rules: apply the _SUBST_MAP to every body, check each against mcpd's
+    # limit, then tmsh::create each. The iApp framework
     # converts create->modify on re-entry (mark-and-sweep), so no delete is
-    # needed.
+    # needed. Order: SETTINGS, the libraries (their names carry the build
+    # version), then the attached rules, so a rule is never created before
+    # the libraries it calls.
     #
     # Bundled rules + the HSSR helper virtual server: created ONLY when the
     # administrator chose "Install for me" (hssr.mode == install). They are
     # iApp-owned (plain create inside the app-folder, no app-service none),
     # so re-deploys upgrade them and deleting the iApp removes them. No
-    # _SUBST_MAP is applied to bundled bodies (verbatim HSSR).
+    # _SUBST_MAP is applied to bundled bodies (verbatim HSSR). The HSSR
+    # library carries the build version like the other libraries.
     if bundled_var_map is None:
         bundled_var_map = {}
 
+    if roles is None:
+        roles = {name: "attached" for name in var_map}
+
+    suffix = version_suffix(version) if version is not None else ""
+    settings = sorted(n for n in var_map if roles.get(n) == "settings")
+    libraries = sorted(n for n in var_map if roles.get(n) == "library")
+    attached = sorted(n for n in var_map if roles.get(n) == "attached")
+
     lines = []
 
-    for rule_name, var_name in var_map.items():
-        lines.append(f"# ----- Deploy iRule: {rule_name} -----")
+    def _hssr_library():
+        # A library too: COMMON calls into it, so it exists before any attached rule.
+        if HSSR_RULE_NAME not in bundled_var_map:
+            return
+        lines.append("# ----- Deploy iRule: " + HSSR_RULE_NAME + suffix + " (install mode) -----")
+        lines.append("if { $::hssr__mode eq \"install\" } {")
+        lines.append(f"    tmsh::create ltm rule {HSSR_RULE_NAME}{suffix} ${bundled_var_map[HSSR_RULE_NAME]}")
+        lines.append("}")
+        lines.append("")
+
+    ordered = settings + libraries + attached
+    created_name = {n: n + (suffix if n in libraries else "") for n in ordered}
+
+    # Substitute every body first, so the guard sees the real sizes before the
+    # first rule is created. Each character of the Application Service path adds
+    # one character per __partition__ (and per __hssr_irule__ when that path is
+    # inside the Application Service).
+    lines.append("# ----- Size guard: substitute every body, then refuse one mcpd would reject -----")
+    lines.append("set _hssr_in_app [expr { [string first \"/${_partition}/\" $_hssr_irule] == 0 }]")
+    lines.append("set _guard [list]")
+
+    for rule_name in ordered:
+        var_name = var_map[rule_name]
+        lines.append(f"set _path_uses [regexp -all {{__partition__}} ${var_name}]")
         lines.append(
-            f"set {var_name} [string map ${{_SUBST_MAP}} ${var_name}]"
+            f"if {{ $_hssr_in_app }} {{ incr _path_uses [regexp -all {{__hssr_irule__}} ${var_name}] }}"
         )
-        lines.append(
-            f"tmsh::create ltm rule {rule_name} ${var_name}"
-        )
+        lines.append(f"set {var_name} [string map ${{_SUBST_MAP}} ${var_name}]")
+        lines.append(f"lappend _guard {created_name[rule_name]} [string length ${var_name}] $_path_uses")
+
+    lines.append("foreach {_guard_rule _guard_length _guard_uses} $_guard {")
+    lines.append(f"    if {{ $_guard_length > {MCP_STRING_LIMIT} }} {{")
+    lines.append("        set _guard_hint \".\"")
+    lines.append("        if { $_guard_uses > 0 } {")
+    lines.append(
+        f"            set _guard_hint \", at least [expr {{ ($_guard_length - {MCP_STRING_LIMIT} + $_guard_uses - 1) / $_guard_uses }}] characters shorter.\""
+    )
+    lines.append("        }")
+    lines.append(
+        f"        error \"Mideye Shield: the iRule $_guard_rule would be $_guard_length characters after substitution, over the {MCP_STRING_LIMIT} characters the BIG-IP accepts. "
+        "The path of this Application Service ($_partition, [string length $_partition] characters) is part of every call in it: "
+        "use a shorter Application Service name$_guard_hint\""
+    )
+    lines.append("    }")
+    lines.append("}")
+    lines.append("# ----- End of size guard -----")
+    lines.append("")
+
+    for rule_name in ordered:
+        if rule_name == attached[0]:
+            _hssr_library()
+        lines.append(f"# ----- Deploy iRule: {created_name[rule_name]} -----")
+        lines.append(f"tmsh::create ltm rule {created_name[rule_name]} ${var_map[rule_name]}")
         lines.append("")
 
     if bundled_var_map:
@@ -1597,6 +2149,8 @@ def build_irule_create_calls(var_map, bundled_var_map=None):
 
         # Create each bundled iRule verbatim (no substitution).
         for rule_name, var_name in bundled_var_map.items():
+            if rule_name == HSSR_RULE_NAME:
+                continue
             lines.append(f"    # Deploy bundled iRule: {rule_name}")
             lines.append(f"    tmsh::create ltm rule {rule_name} ${var_name}")
             lines.append("")
@@ -1650,7 +2204,9 @@ def generate(shell, setting_entries, settings, rule_files, meta, bundled_files=N
     bodies, var_map, bundled_var_map = build_irule_bodies(
         rule_files, bundled_files, meta["version"]
     )
-    create_calls = build_irule_create_calls(var_map, bundled_var_map)
+    create_calls = build_irule_create_calls(
+        var_map, bundled_var_map, classify_rules(rule_files), meta["version"]
+    )
 
     replacements = {
         "__IAPP_PRESENTATION__":          presentation,
@@ -1659,6 +2215,8 @@ def generate(shell, setting_entries, settings, rule_files, meta, bundled_files=N
         "__IAPP_INTERNAL_SETUP__":        internal_setup,
         "__IAPP_IRULE_BODIES__":          bodies,
         "__IAPP_IRULE_CREATE_CALLS__":    create_calls,
+        "__IAPP_ATTACH_READ__":           chr(10).join(_indent(attach_deploy_read_tcl(), 4)),
+        "__IAPP_ATTACH_RECORD_PARSE__":   chr(10).join(_indent(attach_record_parse_tcl("_att_rec_"), 8)),
     }
 
     result = shell
@@ -1810,26 +2368,26 @@ def main():
 
     rule_files = discover_irules(args.rules)
 
-    # Find the common iRule among the discovered rules to extract RULE_INIT
-    common_path = None
+    # Find the settings iRule among the discovered rules to extract RULE_INIT
+    settings_path = None
 
     for path in rule_files:
-        if os.path.basename(path) == COMMON_RULE_FILENAME:
-            common_path = path
+        if os.path.basename(path) == SETTINGS_RULE_FILENAME:
+            settings_path = path
             break
 
-    if common_path is None:
+    if settings_path is None:
         sys.stderr.write(
-            f"ERROR: Could not find {COMMON_RULE_FILENAME} in {args.rules}. "
+            f"ERROR: Could not find {SETTINGS_RULE_FILENAME} in {args.rules}. "
             f"This iRule is required because it owns the RULE_INIT static "
-            f"variable declarations.\n"
+            f"variable declarations: the settings rule owns the statics.\n"
         )
         sys.exit(1)
 
     # Extract and cross-check. Bundled rules (HSSR) are NOT part of the
     # rule_files passed here, so their own RULE_INIT statics are never
     # cross-checked against the Mideye settings.
-    statics = extract_rule_init_statics(common_path)
+    statics = extract_rule_init_statics(settings_path)
     cross_check(statics, setting_entries, args.strict)
 
     # Discover bundled rules (e.g. HSSR) if a directory was supplied.

@@ -26,7 +26,7 @@ tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 by_name = {m[3]: m for m in tool.MUTATIONS}
 tool.MUTATIONS[:] = [by_name[name] for name in sys.argv[1].split("|")]
-sys.argv = ["mutate-check.py", "--timeout", "3"]
+sys.argv = ["mutate-check.py"] + (sys.argv[2:] or ["--timeout", "3"])
 sys.exit(tool.main())
 """
 
@@ -80,6 +80,26 @@ class MutateCheck(unittest.TestCase):
         self.assertIn("NO MATCH    " + MOVED, result.stdout)
         self.assertIn("TIMEOUT     " + LOOPS, result.stdout)
         self.assertIn("1 unaccounted for", result.stdout)
+
+    def test_check_anchors_passes_on_the_real_tree(self):
+        result = subprocess.run(
+            [sys.executable, "-I", "tools/mutate-check.py", "--check-anchors"],
+            cwd=ROOT, capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("anchors match", result.stdout)
+
+    def test_check_anchors_names_a_moved_anchor(self):
+        start = time.monotonic()
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", DRIVER, MOVED + "|" + LOOPS, "--check-anchors"],
+            cwd=self.tree(move_anchor=True), capture_output=True, text=True, timeout=120,
+        )
+        seconds = time.monotonic() - start
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("NO MATCH    " + MOVED, result.stdout)
+        self.assertNotIn("TIMEOUT", result.stdout)
+        self.assertLess(seconds, 30)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ set ::METHOD "GET"
 set ::OLD 0
 namespace eval IP  { proc client_addr {} { return "203.0.113.7" } }
 namespace eval SSL { proc cipher {args} { return "ECDHE-RSA-AES128-GCM-SHA256" } }
+proc virtual {args} { return $::VS }
 namespace eval HTTP {
     proc method  {} { return $::METHOD }
     proc version {} {
@@ -56,6 +57,7 @@ proc connect {} {
     set ::HOST "example.com"
     set ::PATH "/login"
     set ::METHOD "GET"
+    set ::VS "/Common/vs_test"
     uplevel #0 {
         set ms_traffic_ja4 "t13d1516h2_8daaf6152771_e5627efa2ab1"
         set ms_traffic_reported 1
@@ -97,16 +99,15 @@ respond
 assert {[llength $::ENQUEUED] == 1}                                        "reported at the response"
 assert {[string match {*"httpContext":\{*"statusCode":404\}*} [event]]} \
     "the status sits inside httpContext"
-assert {[string match {*"httpContext":\{"host":"example.com","uri":"/login","method":"GET","statusCode":404\},"source"*} [event]]} \
-    "as its last member, the source after it"
-assert {![string match {*"destination"*} [event]]}                        "and there is no destination"
+assert {[string match {*"httpContext":\{"host":"example.com","uri":"/login","method":"GET","statusCode":404\},"destination":\{"application":\{"id":"/Common/vs_test"\}\},"source"*} [event]]} \
+    "as its last member, the destination and the source after it"
 assert {[string match {*"type":"enforcement_point"*} [event]]} "the source still closes the event"
 
 # --- the old shape keeps the status inside destination -------------------------------
 set ::OLD 1
 connect
 request; respond
-assert {[string match {*"destination":{"application":{"id":"example.com"},"resource":{"id":"/login"},"statusCode":404}*} [event]]} \
+assert {[string match {*"destination":{"application":{"id":"/Common/vs_test"},"resource":{"id":"/login"},"statusCode":404}*} [event]]} \
     "old shape: the status sits inside the destination"
 set ::OLD 0
 
@@ -162,6 +163,7 @@ set ::OLD 1
 connect
 set ::HOST ""
 set ::PATH ""
+set ::VS ""
 request; respond
 assert {[llength $::ENQUEUED] == 1}                                        "old shape: an event without a destination is reported"
 assert {![string match {*"destination"*} [event]]}                         "old shape: with no destination"
@@ -172,6 +174,7 @@ connect
 uplevel #0 { unset ms_traffic_ja4 }
 set ::HOST ""
 set ::PATH ""
+set ::VS ""
 request; respond
 assert {[llength $::ENQUEUED] == 1}                                        "old shape: a request with only a method is reported"
 assert {[string match {*"httpContext":{"method":"GET"}*} [event]]}         "old shape: as an httpContext"
@@ -181,6 +184,7 @@ set ::OLD 0
 connect
 set ::HOST ""
 set ::PATH ""
+set ::VS ""
 set ::METHOD ""
 request; respond
 assert {[llength $::ENQUEUED] == 1}                                        "an event with an empty httpContext is reported"

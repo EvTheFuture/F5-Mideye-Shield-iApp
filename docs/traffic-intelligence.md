@@ -22,12 +22,16 @@ BIG-IP.
   ClientHello. On a protocol where the server greets first (SSH, SMTP, FTP,
   MySQL), the connection hangs until the TCP profile's idle timeout. So do not
   attach it to a general-purpose TCP Virtual Server.
-- **To check a Virtual Server you inherited:** if it has a Client SSL profile
-  or an HTTP profile, the client sends first, and the iRule is safe there. If
-  it has neither, leave the iRule off.
-- **The Virtual Server needs an HTTP profile.** Events are built in
-  `HTTP_REQUEST`. Without an HTTP profile, a TLS Virtual Server parses the
-  handshake and then reports nothing.
+- **To check a Virtual Server you inherited:** if it has an HTTP profile
+  on a TCP profile, the client sends first, and the iRule is safe there. If it
+  lacks either profile, TMOS refuses the iRule.
+- **The Virtual Server needs an HTTP profile on a TCP profile.** Events are
+  built in `HTTP_REQUEST`. On a TLS Virtual Server without an HTTP profile,
+  TMOS 21.1 refuses the iRule: `HTTP_REQUEST event in rule
+  (.../MIDEYE_SHIELD_TRAFFIC) requires an associated HTTP or FASTHTTP profile
+  on the virtual-server`. The message names FASTHTTP, but the iRule also needs a
+  TCP profile, so FastHTTP alone does not fit. Attach
+  `MIDEYE_SHIELD_CONNECTION` to such a Virtual Server instead.
 - **A plain-HTTP Virtual Server is fine.** Its events have no `tlsContext`.
 - **The order beside `MIDEYE_SHIELD_CONNECTION` does not matter.** Only
   `MIDEYE_SHIELD_TRAFFIC` holds and releases the handshake. If another iRule on
@@ -60,8 +64,11 @@ This is everything an event can carry:
   - The Web Bot Auth headers `Signature-Agent`, `Signature-Input` and
     `Signature`: up to 512 characters each.
 - **The request method,** the HTTP version, the host (up to 256 characters)
-  and **the request target, query string included** (up to 1024 characters).
+  and **the request target, query string included** (up to 960 characters).
 - **The response status** from the origin.
+- **The Virtual Server's name:** its full path, such as `/Common/vs_portal`,
+  up to 256 characters (`destination.application.id`). It names the service
+  that the request reached.
 - **The sensor id:** the iApp's *Sensor id* setting, else this device's
   hostname.
 
@@ -113,12 +120,12 @@ and a User-Agent.
 | | Full event | Slim event |
 |---|---|---|
 | Address, time, JA4, session hash, sensor id | ✓ | ✓ |
-| Method, host, request target, status | ✓ | ✓ |
+| Method, host, request target, status, Virtual Server | ✓ | ✓ |
 | JA3, TLS version, ALPN, cipher suite | ✓ | |
 | IP TTL, round-trip time, handshake time | ✓ | |
 | User-Agent, header names, other header values, HTTP version | ✓ | |
 
-A slim event is about 40% the size of a full one: 320 bytes against 816 for a
+A slim event is about 43% the size of a full one: 377 bytes against 873 for a
 browser request (counted: `tclsh tests/test_event_bounds.tcl` prints both).
 
 **The status** comes from the origin's response, over HTTP/1.x only:
@@ -192,8 +199,9 @@ reads the answer:
 
 ![The iRule posts a new-shape batch. The Shield API answers 422 because the batch names an unknown field. The iRule sends the old shape for 24 hours, then the new shape again.](images/traffic-old-shape.svg)
 
-The older shape carries the host and the path without its query, in
-`destination`. It has no query, TCP values, handshake time or session hash.
+The older shape carries the Virtual Server and the path without its query, in
+`destination`. It has no host, query, TCP values, handshake time or session
+hash. A full event still sends the `Host` header value.
 
 ## Blank query values
 

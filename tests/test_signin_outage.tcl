@@ -33,6 +33,7 @@ proc http_req {reqargs} {
     set status [lindex $::STATUSES 0]
     if { [llength $::STATUSES] > 1 } { set ::STATUSES [lrange $::STATUSES 1 end] }
     if { $status eq "throw" } { error "sideband unavailable" }
+    if { $status eq "sts" } { error "can't read \"sts\": no such variable" }
     return $status
 }
 namespace eval ACCESS {
@@ -49,6 +50,7 @@ set ::SESSION(session.logon.last.username)  "alice"
 set ::SESSION(session.user.agent)           "Mozilla/5.0 (test)"
 set static::MIDEYE_SHIELD_api_base_url "https://shield.example.com/api"
 set static::MIDEYE_SHIELD_username_salt "pepper"
+set static::MIDEYE_SHIELD_hssr_helper_vs "/Common/HSSR-helper-vs"
 
 proc reset {} {
     array unset ::TBL
@@ -246,5 +248,11 @@ set ::SESSION(session.custom.shield.reason) "invalid_password"
 assert {[llength $::BODIES] == 0} "no reason: nothing is sent, nothing is paused"
 REPORT_AUTH_RESULT 1.2.3.4
 assert {[llength $::BODIES] == 1} "so the next report with a reason goes"
+
+reset
+set ::STATUSES [list sts]
+REPORT_AUTH_RESULT 1.2.3.4 "" $TLS
+assert {[logged "WARNING Unable to report the result for '1.2.3.4' -> 'the connect to HSSR helper Virtual Server /Common/HSSR-helper-vs failed: check that it exists (HSSR iRule __hssr_irule__)'"] == 1} \
+    "a sign-in report names the helper"
 
 finish

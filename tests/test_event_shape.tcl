@@ -26,9 +26,16 @@ namespace eval IP  {
     proc ttl {} { incr ::TTL_READS; return $::CONN_TTL }
 }
 namespace eval SSL { proc cipher {args} { return "ECDHE-RSA-AES128-GCM-SHA256" } }
+# The Virtual Server the request came through; THROW makes reading it throw.
+set ::VIRTUAL_NAME "/Common/vs_portal"
+proc virtual {args} {
+    if { $::VIRTUAL_NAME eq "THROW" } { error "no virtual server" }
+    return $::VIRTUAL_NAME
+}
+set ::HTTP_VERSION "1.1"
 namespace eval HTTP {
     proc method  {} { return $::REQ(method) }
-    proc version {} { return "1.1" }
+    proc version {} { return $::HTTP_VERSION }
     proc host    {} { return $::REQ(host) }
     proc path    {} { return $::REQ(path) }
     proc uri     {} { return $::REQ(uri) }
@@ -94,7 +101,8 @@ assert {[string match {*"userAgent":*} $first]}             "first carries User-
 assert {[string match {*"headers":*} $first]}               "first carries header names"
 assert {[string match {*"httpVersion":"HTTP/1.1"*} $first]} "first carries HTTP version"
 assert {[string match {*"ipAddress":"203.0.113.7"*} $first]} "route domain stripped from address"
-assert {[string match {*"application":\{"id":"example.com"\}*} $first]} "first carries destination host"
+assert {[string match {*"application":\{"id":"/Common/vs_portal"\}*} $first]} "old shape names the Virtual Server"
+assert {![string match {*"application":\{"id":"example.com"\}*} $first]} "old shape no longer sends the Host as the application"
 assert {[string match {*"resource":\{"id":"/login"\}*} $first]} "first carries destination path"
 assert {[string match {*"source":*} $first]}                "first carries the sensor source"
 
@@ -126,14 +134,15 @@ assert {![string match {*"httpVersion":*} $second]} "second omits HTTP version"
 # What varies per request must still be there - this is the point of the split.
 assert {[string match {*"method":"POST"*} $second]} "second carries the method"
 assert {[string match {*"resource":\{"id":"/admin"\}*} $second]} "second carries the new path"
-assert {[string match {*"application":\{"id":"example.com"\}*} $second]} "second carries the host"
+assert {[string match {*"application":\{"id":"/Common/vs_portal"\}*} $second]} "second names the Virtual Server"
 assert {[string match {*"source":*} $second]}       "second stays attributed to the sensor"
 
 assert {[string length $second] * 3 < [string length $first]} \
     "slim event is under a third the size of the full one"
-# The events the rule built before httpContext held the host and the target.
-set old_first {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1","version":"TLSv1.3","ja3":"cd08e31494f9531f560d64c695473da9","alpn":"h2","cipherSuite":"ECDHE-RSA-AES128-GCM-SHA256"},"httpContext":{"method":"GET","userAgent":{"rawValue":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},"headers":[{"name":"Host","value":"example.com"},{"name":"User-Agent","value":""},{"name":"Accept","value":""},{"name":"Accept-Language","value":"sv-SE,sv;q=0.9"},{"name":"Accept-Encoding","value":""},{"name":"Connection","value":""},{"name":"Upgrade-Insecure-Requests","value":""},{"name":"Sec-Fetch-Dest","value":""},{"name":"Sec-Fetch-Mode","value":""},{"name":"Sec-Fetch-Site","value":""},{"name":"Sec-Fetch-User","value":""},{"name":"Cache-Control","value":""},{"name":"Cookie","value":""}],"httpVersion":"HTTP/1.1"},"destination":{"application":{"id":"example.com"},"resource":{"id":"/login"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
-set old_second {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1"},"httpContext":{"method":"POST"},"destination":{"application":{"id":"example.com"},"resource":{"id":"/admin"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+# The events the rule built before httpContext held the host and the target, with the
+# Virtual Server in place of the Host as the application.
+set old_first {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1","version":"TLSv1.3","ja3":"cd08e31494f9531f560d64c695473da9","alpn":"h2","cipherSuite":"ECDHE-RSA-AES128-GCM-SHA256"},"httpContext":{"method":"GET","userAgent":{"rawValue":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},"headers":[{"name":"Host","value":"example.com"},{"name":"User-Agent","value":""},{"name":"Accept","value":""},{"name":"Accept-Language","value":"sv-SE,sv;q=0.9"},{"name":"Accept-Encoding","value":""},{"name":"Connection","value":""},{"name":"Upgrade-Insecure-Requests","value":""},{"name":"Sec-Fetch-Dest","value":""},{"name":"Sec-Fetch-Mode","value":""},{"name":"Sec-Fetch-Site","value":""},{"name":"Sec-Fetch-User","value":""},{"name":"Cache-Control","value":""},{"name":"Cookie","value":""}],"httpVersion":"HTTP/1.1"},"destination":{"application":{"id":"/Common/vs_portal"},"resource":{"id":"/login"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
+set old_second {{"ipAddress":"203.0.113.7","observedAt":"2026-08-13T09:00:00+0200","tlsContext":{"ja4":"t13d1516h2_8daaf6152771_e5627efa2ab1"},"httpContext":{"method":"POST"},"destination":{"application":{"id":"/Common/vs_portal"},"resource":{"id":"/admin"},"statusCode":200},"source":{"id":"bigip-lab-1","type":"enforcement_point"}}}
 assert {$first eq $old_first}   "the old shape: the full event is exactly what it was"
 assert {$second eq $old_second} "the old shape: the slim event is exactly what it was"
 assert {![string match {*"host":*} $first$second]} "the old shape sends no httpContext host"
@@ -157,7 +166,8 @@ assert {[string match {*\{"name":"Host","value":"example.com"\}*} $first]} "new 
 assert {[string match {*\{"name":"User-Agent"\}*} $first]} "new shape: a header without a value has none"
 assert {[string match {*\{"name":"Cookie"\}*} $first]}     "new shape: Cookie is reported by name only"
 assert {![string match {*"value":""*} $first]}              "new shape: no empty header value"
-assert {![string match {*"destination"*} $first]}           "new shape: no destination"
+assert {[string match {*"destination":\{"application":\{"id":"/Common/vs_portal"\}\}*} $first]} \
+    "new shape: the destination names the Virtual Server"
 assert {![string match {*SECRETTOKEN*} $first]}             "new shape: cookie value never appears"
 assert {[string match {*"tlsContext":\{*\},"tcpContext":\{"ttl":116\}*} $first]} \
     "new shape: the full event carries the TTL, after tlsContext"
@@ -169,7 +179,8 @@ assert {[string match {*"host":"example.com"*} $second]}   "new shape: the slim 
 assert {[string match {*"uri":"/admin?id=7"*} $second]}    "new shape: the slim event carries uri"
 assert {[string match {*"method":"POST"*} $second]}        "new shape: the slim event carries the method"
 assert {![string match {*"userAgent":*} $second]}          "new shape: the slim event omits userAgent"
-assert {![string match {*"destination"*} $second]}         "new shape: the slim event has no destination"
+assert {[string match {*"destination":\{"application":\{"id":"/Common/vs_portal"\}\}*} $second]} \
+    "new shape: the slim event names the Virtual Server too"
 assert {![string match {*"tcpContext"*} $second] && $::TTL_READS == 1} \
     "new shape: the slim event neither reads nor sends the TTL"
 
@@ -208,6 +219,57 @@ table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE
 old_shape_reread
 set ::EXTRA_HDRS [list]
 foreach k {sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform signature-agent signature-input signature x-other} { unset ::REQ(hdr_$k) }
+array unset ::TBL
+catch { unset ms_traffic_reported }
+
+# --- the Virtual Server as the service id ----------------------------------------
+# Its full path, cut at 256 characters and escaped, in both shapes. A name that
+# cannot be read, or is empty, leaves the member out and the rest of the event as it was.
+proc vs_event {shape} {
+    # Cleared first: the table holds the old-shape flag too.
+    array unset ::TBL
+    if { $shape eq "old" } { table set MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE 1 } else { table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE }
+    old_shape_reread
+    uplevel #0 { catch { unset ms_traffic_reported } }
+    set ::ENQUEUED [list]
+    fire_request GET example.com /login
+    return [lindex $::ENQUEUED 0]
+}
+foreach shape {new old} {
+    set ::VIRTUAL_NAME "/Common/[string repeat v 300]"
+    set ev [vs_event $shape]
+    assert {[regexp {"application":\{"id":"(/Common/v+)"\}} $ev -> id] && [string length $id] == 256} \
+        "$shape shape: a long Virtual Server name is cut at 256 characters"
+
+    set ::VIRTUAL_NAME {/Common/a"b\c}
+    set ev [vs_event $shape]
+    assert {[string first {"application":{"id":"/Common/a\"b\\c"}} $ev] >= 0} \
+        "$shape shape: a quote and a backslash in the name are escaped"
+
+    foreach unreadable {THROW ""} {
+        set ::VIRTUAL_NAME $unreadable
+        set ev [vs_event $shape]
+        assert {[llength $::ENQUEUED] == 1 && ![string match {*"application"*} $ev]} \
+            "$shape shape: a name that is '$unreadable' leaves the member out, the event still goes"
+    }
+    assert {[string match {*"httpContext":\{"host":"example.com"*} $ev] == ($shape eq "new")} \
+        "$shape shape: the rest of the event is unchanged"
+    if { $shape eq "old" } {
+        assert {[string match {*"destination":\{"resource":\{"id":"/login"\},"statusCode":200\}*} $ev]} \
+            "old shape: without a name, the destination keeps the path"
+    } else {
+        assert {![string match {*"destination"*} $ev]} "new shape: without a name, there is no destination"
+    }
+
+    set ::VIRTUAL_NAME "/Common/vs_portal"
+    set ::HTTP_VERSION "2.0"
+    set ev [vs_event $shape]
+    assert {[string match {*"application":\{"id":"/Common/vs_portal"\}*} $ev]} \
+        "$shape shape: an HTTP/2 request names the Virtual Server too"
+    set ::HTTP_VERSION "1.1"
+}
+table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE
+old_shape_reread
 array unset ::TBL
 catch { unset ms_traffic_reported }
 
@@ -272,7 +334,7 @@ catch { unset ms_traffic_reported }
 set ::ENQUEUED [list]
 fire_request GET example.com /p "/p?[string repeat a=1& 8000]"
 regexp {"uri":"([^"]*)"} [lindex $::ENQUEUED 0] -> big_uri
-assert {[string length $big_uri] <= 1024} "a 32 KB target sends a uri of at most 1,024 characters"
+assert {[string length $big_uri] <= 960} "a 32 KB target sends a uri of at most 960 characters"
 assert {![string match {*=1*} $big_uri]} "a 32 KB target sends no query value"
 set static::MIDEYE_SHIELD_traffic_blank_query_values 0
 
@@ -294,14 +356,14 @@ table delete MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE
 old_shape_reread
 set static::MIDEYE_SHIELD_traffic_blank_query_values 0
 
-# host is cut at 256 characters and uri at 1,024, whatever the client sent
+# host is cut at 256 characters and uri at 960, whatever the client sent
 array unset ::TBL
 unset ms_traffic_reported
 set ::ENQUEUED [list]
 fire_request GET [string repeat h 300] /x /[string repeat u 1500]?q=1
 regexp {"httpContext":\{"host":"(h+)","uri":"(/u+)"} [lindex $::ENQUEUED 0] -> long_host long_uri
 assert {[string length $long_host] == 256}  "new shape: a long host is cut at 256 characters"
-assert {[string length $long_uri] == 1024}  "new shape: a long uri is cut at 1,024 characters"
+assert {[string length $long_uri] == 960}  "new shape: a long uri is cut at 960 characters"
 
 # An empty userAgent string is rejected by the API: it is left out.
 array unset ::TBL
@@ -316,16 +378,16 @@ assert {[string match {*"headers":*} $no_ua]}      "new shape: a full event with
 assert {![string match {*"userAgent"*} $no_ua]}    "new shape: an empty User-Agent is left out, not sent as a string"
 
 # --- sensor id resolution ---------------------------------------------------
-# An explicit sensor id wins, then the hostname baked at deploy time, then the
-# runtime hostname. The deploy-time lookup is guarded and can come up empty,
-# and a default deployment must never ship unattributed.
+# An explicit sensor id wins, then the hostname RULE_INIT read on this unit,
+# then the runtime hostname. RULE_INIT's read can come up empty, and a default
+# deployment must never ship unattributed.
 set static::MIDEYE_SHIELD_traffic_sensor_id ""
 set static::MIDEYE_SHIELD_traffic_device_hostname "bigip-unit-1.example.net"
 unset ms_traffic_reported
 set ::ENQUEUED [list]
 fire_request GET example.com /login
 assert {[string match {*"source":\{"id":"bigip-unit-1.example.net","type":"enforcement_point"\}*} \
-    [lindex $::ENQUEUED 0]]} "an empty sensor id falls back to the baked device hostname"
+    [lindex $::ENQUEUED 0]]} "an empty sensor id falls back to the unit's hostname"
 
 set static::MIDEYE_SHIELD_traffic_device_hostname ""
 unset ms_traffic_reported

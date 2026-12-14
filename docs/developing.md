@@ -25,8 +25,13 @@ parser on import.
 
 The embedded copy of each iRule keeps its header and drops the other comments
 and blank lines. tmsh refuses a rule body over 65535 characters, and
-`MIDEYE_SHIELD_COMMON` is past that with its comments. The build fails if a
-stripped body comes within 2048 characters of the limit.
+`MIDEYE_SHIELD_COMMON` and `MIDEYE_SHIELD_VPATCH` are past that with their
+comments. Deployment replaces the path placeholders with the path of the
+Application Service, which lengthens every body. The build measures each stripped body as deployed, with a
+40-character path, and fails if it comes within 1000 characters of the limit.
+At deploy time the iApp substitutes every body first and stops before it
+creates the first iRule if one is over 65535 characters. Its message says how
+many characters shorter the Application Service name must be.
 `tests/test_deployed_bodies.tcl` checks that each stripped copy defines exactly
 what its source does.
 
@@ -86,12 +91,41 @@ Before you change an iRule, know these four things:
 ```
 iApp/MIDEYE_SHIELD.tmpl   the generated template - import this
 iApp/builder/             generator, settings (the iApp form), base template
-iRules/                   iRule sources
+iRules/                   iRule sources, one file for each rule
 HSSR/                     bundled sideband requester
 tests/                    Tcl tests, run against the iRule sources
 tools/                    lint and mutation checks
 docs/                     documentation; docs/diagrams.py draws docs/images/
 ```
+
+Each iRule in `iRules/` has one role:
+
+- **Library:** it defines procs and has no event except `RULE_INIT`. The
+  generator adds the version to its name, such as
+  `MIDEYE_SHIELD_COMMON_1_0_8`, and to every call path. The sources keep the
+  names without a version.
+- **Attached:** it has events and you attach it to a Virtual Server. It keeps
+  its name.
+- **Settings:** `MIDEYE_SHIELD_SETTINGS` holds only a `RULE_INIT` with the
+  form settings. It keeps its name.
+
+The build stops when a rule fits none of these roles, or when a call names a
+library that does not exist.
+
+Deployment creates `MIDEYE_SHIELD_SETTINGS` first, then the libraries, then the
+attached rules. In HSSR install mode, the HSSR library `MIDEYE_SHIELD_HSSR_<suffix>`
+is created with the libraries, before the attached rules. The HSSR helper
+objects come last. A call to a proc that does not exist resets the connection in
+TMM, whatever `catch` says. So a library exists before any rule that calls it.
+The iApp framework deletes the replaced libraries at the end of the run, after
+the new rules exist.
+
+```sh
+python -I tools/mutate-check.py --check-anchors   # every mutation anchor still matches
+```
+
+Run it after you move or reword a line in an iRule. A moved anchor makes
+`make mutate` fail.
 
 The diagrams are generated: change `docs/diagrams.py` and run
 `python docs/diagrams.py` from the repository root. Do not edit an SVG by

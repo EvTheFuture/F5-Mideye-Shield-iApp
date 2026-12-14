@@ -24,6 +24,9 @@
 #   /__partition__/MIDEYE_SHIELD_COMMON
 #       Must exist on the BIG-IP. It is a library reached by path and is not
 #       attached to this Virtual Server.
+#
+#   /__partition__/MIDEYE_SHIELD_EVENT_BUFFER
+#       Must exist on the BIG-IP too, for the same reason: _FLUSH_IF_DUE.
 # =============================================================================
 
 when CLIENT_ACCEPTED {
@@ -46,7 +49,7 @@ when CLIENT_CLOSED {
             set static::MIDEYE_SHIELD_tmm_close_due 0
         }
         catch {
-            call /__partition__/MIDEYE_SHIELD_COMMON::_FLUSH_IF_DUE "MIDEYE_SHIELD_BLOCKS" \
+            call /__partition__/MIDEYE_SHIELD_EVENT_BUFFER::_FLUSH_IF_DUE "MIDEYE_SHIELD_BLOCKS" \
                 $static::MIDEYE_SHIELD_block_batch_size \
                 $static::MIDEYE_SHIELD_block_flush_interval \
                 $static::MIDEYE_SHIELD_block_max_buffer

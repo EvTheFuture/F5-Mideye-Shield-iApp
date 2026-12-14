@@ -31,16 +31,16 @@ foreach line [split "$::EVENT_BODY(HTTP_REQUEST)\n$::EVENT_BODY(HTTP_RESPONSE)" 
     if { ![regexp {^\s*#} $line] } { lappend body_lines $line }
 }
 set body [string map [list $vp_text ""] [join $body_lines "\n"]]
-assert {[string first "virtual name" $body] < 0 && [string first "APPLY_MATCHES" $body] < 0} "the TRAFFIC scan no longer holds the request check"
+assert {[string first "APPLY_MATCHES" $body] < 0} "the TRAFFIC scan no longer holds the request check"
 set commands [list]
-foreach hit [regexp -all -inline {HTTP::header [a-z]+|(?:HTTP|SSL|IP|TCP|ACCESS|URI)::[a-z_]+|\mtable [a-z]+} $body] {
+foreach hit [regexp -all -inline {HTTP::header [a-z]+|(?:HTTP|SSL|IP|TCP|ACCESS|URI)::[a-z_]+|\mtable [a-z]+|\mvirtual name} $body] {
     if { $hit ne "HTTP::header" } { lappend commands $hit }
 }
 set commands [lsort -unique $commands]
 assert {[llength $commands] > 0} "HTTP_REQUEST calls TMM commands"
 assert {[lsearch -exact $commands HTTP::status] >= 0} "HTTP_RESPONSE reads the status"
 # A header and a table command is named by its subcommand: each can throw alone.
-foreach must {{HTTP::header exists} {HTTP::header names} {HTTP::header value} {table lookup}} {
+foreach must {{HTTP::header exists} {HTTP::header names} {HTTP::header value} {table lookup} {virtual name}} {
     assert {[lsearch -exact $commands $must] >= 0} "TRAFFIC calls $must"
 }
 assert {[lsearch -exact $commands HTTP::header] < 0} "a header command is named by its subcommand"

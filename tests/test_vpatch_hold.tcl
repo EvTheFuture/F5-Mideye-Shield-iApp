@@ -1,7 +1,9 @@
 # Accept or reject a rule-set answer, and what stays held either way.
 source [file join [file dirname [info script]] vpatch_harness.tcl]
 source [file join [file dirname [info script]] table_model.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_SETTINGS.tcl]
 source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_COMMON.tcl]
+source [file join [file dirname [info script]] .. iRules MIDEYE_SHIELD_EVENT_BUFFER.tcl]
 
 proc LOG_INFO    {args} { lappend ::LOGS "INFO [join $args]" }
 proc LOG_WARNING {args} { lappend ::LOGS "WARNING [join $args]" }

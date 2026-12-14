@@ -3,7 +3,7 @@
 source [file join [file dirname [info script]] common_harness.tcl]
 
 proc load_answer {answer} {
-    uplevel #0 [string map [list __vpatch__virtual_servers__ $answer] $::EVENT_BODY(MIDEYE_SHIELD_COMMON,RULE_INIT)]
+    uplevel #0 [string map [list __vpatch__virtual_servers__ $answer] $::EVENT_BODY(MIDEYE_SHIELD_SETTINGS,RULE_INIT)]
 }
 proc ticked {} { return [lsort [array names ::static::MIDEYE_SHIELD_vpatch_vs]] }
 
@@ -15,7 +15,7 @@ assert {[ticked] eq {/Common/vs_b}} "a reconfigure that unticks a Virtual Server
 load_answer {}
 assert {[ticked] eq {} && $::static::MIDEYE_SHIELD_vpatch_in_use == 0} \
     "nothing ticked: no lookup and virtual patching is not in use"
-uplevel #0 $::EVENT_BODY(MIDEYE_SHIELD_COMMON,RULE_INIT)
+uplevel #0 $::EVENT_BODY(MIDEYE_SHIELD_SETTINGS,RULE_INIT)
 assert {[ticked] eq {} && $::static::MIDEYE_SHIELD_vpatch_in_use == 0} "a body loaded without its answer ticks nothing"
 load_answer {vs_a Common/vs_b}
 assert {[ticked] eq {}} "a name that is not a full path is never matched"

@@ -98,6 +98,22 @@ class ExitCodes(unittest.TestCase):
         code, err = self.inputs.run()
         self.assertIsNone(code, err)
 
+    def test_the_statics_are_read_from_the_settings_rule(self):
+        # The statics sit in the settings rule: a setting with none there is a mismatch.
+        path = self.inputs.rules / "MIDEYE_SHIELD_SETTINGS.tcl"
+        text = read(path).replace("set static::MIDEYE_SHIELD_api_timeout ", "set static::MIDEYE_SHIELD_zz_moved ", 1)
+        path.write_text(text, encoding="utf-8", newline="\n")
+        code, err = self.inputs.run("--strict")
+        self.assertEqual(code, 2, err)
+        self.assertIn("MIDEYE_SHIELD_SETTINGS.tcl", err)
+        self.assertIn("api_timeout", err)
+
+    def test_1_no_settings_rule(self):
+        (self.inputs.rules / "MIDEYE_SHIELD_SETTINGS.tcl").unlink()
+        code, err = self.inputs.run()
+        self.assertEqual(code, 1, err)
+        self.assertIn("MIDEYE_SHIELD_SETTINGS.tcl", err)
+
     def test_3_unbalanced_braces_in_a_rule(self):
         self.inputs.append(self.inputs.rules / "MIDEYE_SHIELD_APM.tcl", "\nproc broken {} {\n")
         code, err = self.inputs.run()
@@ -111,11 +127,26 @@ class ExitCodes(unittest.TestCase):
         self.assertIn("odd number", err)
 
     def test_5_rule_body_over_the_limit(self):
-        filler = "set filler 1\n" * (gen.RULE_BODY_LIMIT // len("set filler 1\n") + 1)
+        limit = gen.MCP_STRING_LIMIT - gen.DEPLOYED_MARGIN
+        filler = "set filler 1\n" * (limit // len("set filler 1\n") + 1)
         self.inputs.append(self.inputs.rules / "MIDEYE_SHIELD_APM.tcl", "\n" + filler)
         code, err = self.inputs.run()
         self.assertEqual(code, 5, err)
-        self.assertIn(str(gen.RULE_BODY_LIMIT), err)
+        self.assertIn(str(limit), err)
+
+    def test_a_body_that_outgrows_the_limit_at_40_characters_is_refused(self):
+        limit = gen.MCP_STRING_LIMIT - gen.DEPLOYED_MARGIN
+        line = "set filler __partition__\n"
+        growth = len(line.replace("__partition__", "x" * gen.ASSUMED_PARTITION_LENGTH)) - len(line)
+        base = gen.strip_comments(read(self.inputs.rules / "MIDEYE_SHIELD_APM.tcl"))
+        lines = (limit - gen.deployed_size(base, "1.0.6")) // (len(line) + growth) + 3
+        self.inputs.append(self.inputs.rules / "MIDEYE_SHIELD_APM.tcl", "\n" + line * lines)
+        stripped = len(gen.strip_comments(read(self.inputs.rules / "MIDEYE_SHIELD_APM.tcl")))
+        self.assertLessEqual(stripped, 63487)
+        code, err = self.inputs.run()
+        self.assertEqual(code, 5, err)
+        self.assertIn("MIDEYE_SHIELD_APM.tcl", err)
+        self.assertIn("after deploy-time substitution", err)
 
     def test_5_odd_quotes_in_the_shell_template(self):
         text = read(self.inputs.template).replace("__IAPP_IRULE_BODIES__", 'set broken "x\n__IAPP_IRULE_BODIES__')
@@ -220,6 +251,16 @@ class MarkerWarning(unittest.TestCase):
         self.assertNotIn("missing marker", err)
 
 
+class PrivacyList(unittest.TestCase):
+    """The form's "What leaves the device" list is the admin's privacy statement."""
+
+    def test_it_names_the_virtual_server(self):
+        text = read(BUILDER / "iapp-template.txt")
+        item = re.search(r"<li><b>What leaves the device:</b>(.*?)</li>", text, re.DOTALL)
+        self.assertIsNotNone(item)
+        self.assertIn("Virtual Server", " ".join(item.group(1).split()))
+
+
 class AbsentAnswers(unittest.TestCase):
     """An answer a service saved before the question existed is absent: it reads as its default.
 
@@ -268,6 +309,76 @@ class AbsentAnswers(unittest.TestCase):
         self.assertNotRegex(built, r"info exists \$|\[set \$")
 
 
+class AttachReaders(unittest.TestCase):
+    """The lines behind the attach fit check; tests/test_form_blocks.tcl runs them against stub reads."""
+
+    def test_the_irules_it_can_attach(self):
+        self.assertEqual(gen.ATTACH_IRULES, ("CONNECTION", "TRAFFIC", "APM"))
+
+    def test_the_shared_reader_leaves_the_facts_and_the_old_results(self):
+        text = "\n".join(gen.vs_read_tcl())
+        for name in ("vr_listed", "vr_notread", "vr_err", "vr_read", "vr_facts", "vr_unread", "vr_kfail"):
+            self.assertIn(name, text)
+
+    def test_the_deploy_reader_reads_each_path_and_lists_nothing_by_partition(self):
+        text = "\n".join(gen.vs_read_paths_tcl())
+        for name in ("vr_paths", "vr_facts", "vr_gone", "vr_unread", "vr_read", "vr_err", "was not found"):
+            self.assertIn(name, text)
+        self.assertNotIn("/auth partition", text)
+        self.assertNotIn("ltm virtual recursive", text)
+
+    def test_the_fit_lines_name_each_code_and_read_the_service_folder(self):
+        text = "\n".join(gen.attach_fit_tcl())
+        for code in ("ours", "copy", "unread", "owned", "partition", "no_http", "no_access", "not_tcp", "fits"):
+            self.assertRegex(text, rf"\b{code}\b")
+        for irule in gen.ATTACH_IRULES:
+            self.assertIn(irule, text)
+        self.assertIn("$vr_own", text)
+
+    def test_every_line_is_tcl_8_4_in_a_safe_interpreter(self):
+        for fn in (gen.vs_read_tcl, gen.vs_read_paths_tcl, gen.attach_fit_tcl):
+            text = "\n".join(fn())
+            for word in ("exec", "dict", "lassign", "{*}", "open", "file", "lmap", "try"):
+                self.assertNotRegex(text, rf"(?<![\w:$-]){re.escape(word)}(?![\w-])", f"{fn.__name__} uses {word}")
+
+
+class AttachFields(unittest.TestCase):
+    """The form section that attaches the three iRules: one status line and one list for each."""
+
+    def built(self):
+        inputs = Inputs(self)
+        code, err = inputs.run("--strict")
+        self.assertIsNone(code, err)
+        return read(inputs.output)
+
+    def test_each_irule_has_a_status_and_a_list(self):
+        built = self.built()
+        section = re.search(r"^section attach \{\n(.*?)^\}", built, re.MULTILINE | re.DOTALL).group(1)
+        for irule in gen.ATTACH_IRULES:
+            name = irule.lower()
+            self.assertRegex(section, rf'(?m)^    choice {name}_status display "xxlarge" tcl \{{$')
+            self.assertRegex(section, rf'(?m)^    multichoice {name} display "xxlarge" tcl \{{$')
+            self.assertIn(f"attach.{name}_status", built)
+            self.assertIn(f"attach.{name} ", built)
+        self.assertLess(built.index("section vpatch {"), built.index("section attach {"))
+        # No default: a new list starts with nothing ticked.
+        self.assertNotRegex(section, r"(?m)^\s*multichoice .*\bdefault\b")
+
+    def test_the_answers_are_never_irule_placeholders(self):
+        self.assertNotIn("__attach__", self.built())
+
+    def test_a_status_without_its_list_fails(self):
+        inputs = Inputs(self)
+        text = read(inputs.settings)
+        marker = '"type": "attach_multichoice",\n                    "irule": "APM"'
+        self.assertIn(marker, text)
+        inputs.settings.write_text(text.replace(marker, '"type": "string",\n                    "irule": "APM"', 1),
+                                   encoding="utf-8", newline="\n")
+        code, err = inputs.run()
+        self.assertEqual(code, 2, err)
+        self.assertIn("attach_status field but no attach_multichoice field for APM", err)
+
+
 class EarlierSaltField(unittest.TestCase):
     def test_the_hash_section_offers_the_earlier_salt_with_its_own_tcl(self):
         inputs = Inputs(self)
@@ -285,6 +396,86 @@ class EarlierSaltField(unittest.TestCase):
         # How the APL parser treats a backslash brace is not measured.
         self.assertNotIn(r"\{", field)
         self.assertNotIn(r"\}", field)
+
+
+class Versioning(unittest.TestCase):
+    LIBRARIES = ("COMMON", "EVENT_BUFFER", "FILTER", "VPATCH", "TRAFFIC_LIB", "CERT_CHECK_LIB")
+    ATTACHED = ("APM", "CERT_CHECK", "CONNECTION", "TRAFFIC")
+
+    def setUp(self):
+        self.inputs = Inputs(self)
+
+    def build(self, version):
+        code, err = self.inputs.run("--strict", version=version)
+        self.assertIsNone(code, err)
+        return read(self.inputs.output)
+
+    def created(self, text):
+        return re.findall(r"^\s*tmsh::create ltm rule (\S+) ", text, re.MULTILINE)
+
+    def test_library_rules_are_created_with_the_version(self):
+        created = self.created(self.build("1.0.8"))
+        for name in self.LIBRARIES:
+            self.assertIn(f"MIDEYE_SHIELD_{name}_1_0_8", created)
+            self.assertNotIn(f"MIDEYE_SHIELD_{name}", created)
+        for name in self.ATTACHED + ("SETTINGS",):
+            self.assertIn(f"MIDEYE_SHIELD_{name}", created)
+
+    def test_call_paths_name_this_builds_libraries(self):
+        text = self.build("1.0.8")
+        self.assertNotIn("call /__partition__/MIDEYE_SHIELD_COMMON::", text)
+        self.assertIn("call /__partition__/MIDEYE_SHIELD_COMMON_1_0_8::", text)
+        for name in self.LIBRARIES:
+            self.assertNotRegex(text, rf"/__partition__/MIDEYE_SHIELD_{name}::")
+
+    def test_the_suffix_for_other_versions(self):
+        self.assertEqual(gen.version_suffix("1.2"), "_1_2")
+        self.assertEqual(gen.version_suffix("1.10.0"), "_1_10_0")
+        self.assertIn("MIDEYE_SHIELD_COMMON_1_2", self.created(self.build("1.2")))
+        self.assertIn("MIDEYE_SHIELD_COMMON_1_10_0", self.created(self.build("1.10.0")))
+
+    def test_create_order(self):
+        text = self.build("1.0.8")
+        created = self.created(text)
+        position = {name: created.index(name) for name in created}
+        settings = position["MIDEYE_SHIELD_SETTINGS"]
+        libraries = [position[f"MIDEYE_SHIELD_{n}_1_0_8"] for n in self.LIBRARIES]
+        attached = [position[f"MIDEYE_SHIELD_{n}"] for n in self.ATTACHED]
+        self.assertEqual(settings, 0)
+        self.assertLess(max(libraries), min(attached))
+        self.assertLess(settings, min(libraries))
+        # The bundled HSSR rule is a library COMMON calls: after the libraries, before any attached rule.
+        hssr = text.index("tmsh::create ltm rule MIDEYE_SHIELD_HSSR_1_0_8 ")
+        self.assertGreater(hssr, text.index("tmsh::create ltm rule MIDEYE_SHIELD_VPATCH_1_0_8 "))
+        self.assertLess(hssr, text.index("tmsh::create ltm rule MIDEYE_SHIELD_APM "))
+        self.assertLess(text.index("tmsh::create ltm rule MIDEYE_SHIELD_TRAFFIC "),
+                        text.index("tmsh::create ltm rule MIDEYE_SHIELD_HSSR_helper "))
+        self.assertIn('if { $::hssr__mode eq "install" } {\n    tmsh::create ltm rule MIDEYE_SHIELD_HSSR_1_0_8 ', text)
+
+    def test_install_mode_hssr_rule_is_versioned(self):
+        text = self.build("1.0.8")
+        self.assertIn('set _hssr_irule "/${_partition}/MIDEYE_SHIELD_HSSR_1_0_8"', text)
+        self.assertIn("tmsh::create ltm rule MIDEYE_SHIELD_HSSR_1_0_8 $_BODY_MIDEYE_SHIELD_HSSR", text)
+        self.assertIn("tmsh::create ltm rule MIDEYE_SHIELD_HSSR_helper $_BODY_MIDEYE_SHIELD_HSSR_helper", text)
+        self.assertIn("    set _hssr_irule $::hssr__irule\n", text)
+
+    def test_a_rule_with_a_proc_and_an_event_is_refused(self):
+        self.inputs.append(self.inputs.rules / "MIDEYE_SHIELD_CONNECTION.tcl", "\nproc x {} {}\n")
+        code, err = self.inputs.run()
+        self.assertEqual(code, 9, err)
+        self.assertIn("MIDEYE_SHIELD_CONNECTION.tcl", err)
+
+    def test_a_call_to_an_unknown_rule_is_refused(self):
+        self.inputs.append(self.inputs.rules / "MIDEYE_SHIELD_FILTER.tcl", "\ncall /__partition__/MIDEYE_SHIELD_NOPE::x\n")
+        code, err = self.inputs.run()
+        self.assertEqual(code, 9, err)
+        self.assertIn("MIDEYE_SHIELD_FILTER.tcl", err)
+        self.assertIn("NOPE", err)
+
+    def test_a_broken_brace_still_exits_3_before_the_role_check(self):
+        self.inputs.append(self.inputs.rules / "MIDEYE_SHIELD_CONNECTION.tcl", "\nproc x {} {\n")
+        code, err = self.inputs.run()
+        self.assertEqual(code, 3, err)
 
 
 class CommittedTemplate(unittest.TestCase):
@@ -314,6 +505,8 @@ class CommittedTemplate(unittest.TestCase):
 # one, so a build that drops a proc cannot be imported over a box running an
 # older build.
 KEPT_IMPLEMENTATION_PROCS = (
+    "_MIDEYE_SHIELD_attach_plan",
+    "_MIDEYE_SHIELD_attach_rules",
     "_MIDEYE_SHIELD_dg_missing",
     "_MIDEYE_SHIELD_entry_template",
     "_MIDEYE_SHIELD_other_services",
@@ -359,6 +552,60 @@ class KeptImplementationProcs(unittest.TestCase):
             uses = [line for line in self.implementation.splitlines()
                     if re.search(rf"(?<![\w:]){name}(?!\w)", line) and not line.startswith(f"proc {name} ")]
             self.assertEqual(uses, [], f"{name} is referenced")
+
+
+def embedded_body(text, rule):
+    marker = f"# ----- iRule body: {rule} -----\nset _BODY_{rule} {{\n"
+    start = text.index(marker) + len(marker)
+    return text[start:text.index("\n# ----- ", start)].rstrip("\n").removesuffix("}").rstrip("\n")
+
+
+class VersionedPaths(unittest.TestCase):
+    LIBRARIES = {"COMMON", "EVENT_BUFFER"}
+
+    def test_a_header_path_gets_the_suffix(self):
+        body = "#   /__partition__/MIDEYE_SHIELD_COMMON\n#   /__partition__/MIDEYE_SHIELD_EVENT_BUFFER, and\n"
+        out = gen.version_call_paths("x.tcl", body, self.LIBRARIES, "_1_0_8")
+        self.assertEqual(
+            out, "#   /__partition__/MIDEYE_SHIELD_COMMON_1_0_8\n#   /__partition__/MIDEYE_SHIELD_EVENT_BUFFER_1_0_8, and\n")
+
+    def test_a_path_of_an_attached_rule_is_left_alone(self):
+        body = "# /__partition__/MIDEYE_SHIELD_TRAFFIC\n"
+        self.assertEqual(gen.version_call_paths("x.tcl", body, self.LIBRARIES, "_1_0_8"), body)
+
+    def test_a_longer_name_is_not_cut_short(self):
+        body = "# /__partition__/MIDEYE_SHIELD_COMMON_LIB\n"
+        self.assertEqual(gen.version_call_paths("x.tcl", body, self.LIBRARIES, "_1_0_8"), body)
+
+    def test_the_old_salt_read_in_the_form_stays_unversioned(self):
+        inputs = Inputs(self)
+        code, err = inputs.run("--strict")
+        self.assertIsNone(code, err)
+        built = read(inputs.output)
+        self.assertIn("tmsh::get_config ltm rule $folder/MIDEYE_SHIELD_COMMON]", built)
+        self.assertNotIn("$folder/MIDEYE_SHIELD_COMMON_", built)
+
+
+class DeployedSize(unittest.TestCase):
+    def test_deployed_size_counts_the_partition_and_the_suffix(self):
+        body = "call /__partition__/MIDEYE_SHIELD_COMMON_1_0_8::LOG x\nset p __partition__\n"
+        self.assertEqual(gen.deployed_size(body, "1.0.8"), len(body) + 2 * (40 - len("__partition__")))
+        base = "set b __base_partition__\n"
+        self.assertEqual(gen.deployed_size(base, "1.0.8"), len(base) + 40 - len("__base_partition__"))
+        hssr = "set h __hssr_irule__\n"
+        path = "/" + "x" * 40 + "/MIDEYE_SHIELD_HSSR_1_0_8"
+        self.assertEqual(gen.deployed_size(hssr, "1.0.8"), len(hssr) - len("__hssr_irule__") + len(path))
+        form = "set f __api__base_url__\n"
+        self.assertEqual(gen.deployed_size(form, "1.0.8"), len(form))
+
+    def test_common_keeps_5000_characters_of_headroom(self):
+        text, _, _ = gen.build_irule_bodies(gen.discover_irules(ROOT / "iRules"), [], "1.0.8")
+        body = embedded_body(text, "MIDEYE_SHIELD_COMMON")
+        last_proc = re.findall(r"^proc (\S+)", read(ROOT / "iRules" / "MIDEYE_SHIELD_COMMON.tcl"), re.MULTILINE)[-1]
+        self.assertIn(f"proc {last_proc} ", body)
+        self.assertGreater(len(body), 40000)
+        size = gen.deployed_size(body, "1.0.8")
+        self.assertLessEqual(size, gen.MCP_STRING_LIMIT - 5000, size)
 
 
 if __name__ == "__main__":

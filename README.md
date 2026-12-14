@@ -21,19 +21,77 @@ the iRule sources in this repository.
 
 ## What to attach where
 
-Deploying the template creates the iRules. It attaches none of them to your
-Virtual Servers: you do that.
+Deploying the template creates the iRules. The form section *Attach the iRules*
+attaches `MIDEYE_SHIELD_CONNECTION`, `MIDEYE_SHIELD_TRAFFIC` and
+`MIDEYE_SHIELD_APM` to the Virtual Servers that you tick. You can attach them by
+hand instead.
+
+For each of the three iRules, the section shows a status line, *`<iRule>` list*,
+and a list, *Attach `<iRule>` to*:
+
+- **The list** offers each Virtual Server that the iRule fits, by the table
+  below, in every partition, because the form does not know the service's
+  partition. A service in `Common` attaches in every partition. A service in
+  another partition attaches only to Virtual Servers in that partition: the
+  deploy skips a Virtual Server in `Common` or in any other partition, and logs
+  why.
+- **The status line** counts the Virtual Servers that the list leaves out, and
+  gives each reason. The list leaves out:
+  - a Virtual Server that another Application Service owns, even when it
+    already has the iRule;
+  - a Virtual Server with another copy of the iRule;
+  - a Virtual Server that the form could not read;
+  - a Virtual Server that the iRule does not fit.
+- **Nothing is ticked** on a new install or an upgrade. A reconfigure ticks
+  what the service saved.
+- ***Finished*** attaches the ticked iRules. Unticking an iRule removes it only
+  where the iApp attached it. The iApp keeps that record in the data group
+  `MIDEYE_SHIELD_ATTACHED`, in the service's partition.
+- **Attaching by hand** stays supported, with the same fit rules. The list
+  marks such a Virtual Server "(attached by hand)". If you leave it unticked,
+  it stays attached. If you tick it, the iApp manages it from then on, and the
+  deploy logs that.
+- **Older answers:** a REST or tmsh reconfigure with answers from 1.0.7
+  attaches and removes nothing.
+
+The deploy writes a line to `/var/tmp/scriptd.out` for each change and each
+skip, for example `Mideye Shield: attached TRAFFIC to /Common/vs_web.`
 
 | iRule | Attach it to | What it does | Read more |
 |---|---|---|---|
-| `MIDEYE_SHIELD_CONNECTION` | each Virtual Server to protect | Scores the client address when the connection opens, and rejects a refused one. | [Scoring and blocking](docs/scoring.md) |
+| `MIDEYE_SHIELD_CONNECTION` | each TCP Virtual Server to protect | Scores the client address when the connection opens, and rejects a refused one. | [Scoring and blocking](docs/scoring.md) |
 | `MIDEYE_SHIELD_APM` | an APM Virtual Server | Gates the access policy on the score, and reports the sign-in outcome. | [Sign-in events](docs/sign-in-events.md) |
 | `MIDEYE_SHIELD_TRAFFIC` | an HTTP or HTTPS Virtual Server | Reports client fingerprints for each request, query strings and header names included. On the Virtual Servers that you also select under *Virtual Servers with Virtual Patching* in the iApp form, it runs virtual patching. | [Traffic intelligence](docs/traffic-intelligence.md), [Virtual patching](docs/virtual-patching.md) |
 | `MIDEYE_SHIELD_CERT_CHECK` | the HSSR helper Virtual Server | Resets a call to the Shield API when the API's certificate does not name the host called. The iApp attaches it to the helper it installs, when the certificate check is on. | [API client](docs/api-client.md) |
-| `MIDEYE_SHIELD_COMMON`, `MIDEYE_SHIELD_VPATCH`, `MIDEYE_SHIELD_FILTER` | nothing | Libraries that the other iRules call. | [Architecture](docs/architecture.md) |
+| `MIDEYE_SHIELD_COMMON`, `MIDEYE_SHIELD_VPATCH`, `MIDEYE_SHIELD_FILTER`, `MIDEYE_SHIELD_EVENT_BUFFER`, `MIDEYE_SHIELD_TRAFFIC_LIB`, `MIDEYE_SHIELD_CERT_CHECK_LIB` | nothing | Libraries that the other iRules call. Each name ends in the version of the iApp, such as `MIDEYE_SHIELD_COMMON_1_0_8`. | [Architecture](docs/architecture.md) |
+| `MIDEYE_SHIELD_SETTINGS` | nothing | Holds your iApp settings in its `RULE_INIT`. Its name has no version. | [Architecture](docs/architecture.md) |
+
+Which iRule fits which Virtual Server depends on its profiles. TMOS 21.1 checks
+this when you attach the iRule, and refuses one that does not fit:
+
+| Virtual Server | `MIDEYE_SHIELD_CONNECTION` | `MIDEYE_SHIELD_TRAFFIC` | `MIDEYE_SHIELD_APM` |
+|---|---|---|---|
+| HTTPS (TCP, Client SSL and HTTP profiles) | fits | fits | refused |
+| TLS without an HTTP profile (TCP and Client SSL) | fits | refused | refused |
+| TLS passthrough (TCP profile only) | fits | refused | refused |
+| FastL4 | fits | refused | refused |
+| Plain HTTP (TCP and HTTP profiles) | fits | fits | refused |
+| FastHTTP (alone, as TMOS refuses it together with TCP) | fits | refused | refused |
+| UDP | refused | refused | refused |
+| HTTPS with an access profile | fits | fits | fits |
+
+`MIDEYE_SHIELD_TRAFFIC` needs an HTTP profile on a TCP profile. FastHTTP alone
+and FastL4 do not meet that. `MIDEYE_SHIELD_APM` needs an access profile.
+
+A TCP Virtual Server without an HTTP profile gets `MIDEYE_SHIELD_CONNECTION`
+only. Do not add an HTTP profile for Shield. An HTTP profile can change:
+
+- the limits on header size;
+- whether the Virtual Server refuses malformed requests;
+- how the Virtual Server handles WebSocket and HTTP/2.
 
 - **Settings:** you enter them in the iApp form. A reconfigure writes them
-  into the `RULE_INIT` of `MIDEYE_SHIELD_COMMON`; do not edit them there.
+  into the `RULE_INIT` of `MIDEYE_SHIELD_SETTINGS`; do not edit them there.
 - **Data groups:** the iApp creates `MIDEYE_SHIELD_WHITELIST` and
   `MIDEYE_SHIELD_BLACKLIST` in the partition, when they are missing. The
   whitelist starts with the RFC 1918 ranges, so private addresses are never
@@ -41,7 +99,7 @@ Virtual Servers: you do that.
   that matters behind a proxy. The iApp also creates
   `MIDEYE_SHIELD_USERNAME_SALT`, which holds the *Username Salt* and belongs
   to the Application Service: do not edit it
-  ([upgrading](docs/deploying.md#upgrading-from-105-or-106)). On a new install, the Application Service owns
+  ([upgrading](docs/deploying.md#the-username-salt)). On a new install, the Application Service owns
   the three default whitelist records (F5 bug ID983021). You can add records at
   any time. To remove a default record, use one of these:
   - Turn off Strict Updates for the Application Service.
@@ -49,7 +107,11 @@ Virtual Servers: you do that.
   - Reboot the BIG-IP.
 - **The API path:** the iRules reach the Shield API through HSSR, a sideband
   iRule, and a small helper Virtual Server. Let the iApp install both.
-- **The log:** the iRules log to `/var/log/ltm`.
+- **The log:** the iRules log to `/var/log/ltm`, and the APM agents write to
+  the APM access log. Every line starts with `v<version> `, such as `v1.0.8 `.
+  A SIEM or alert rule that matches the start of a line must allow for it.
+  With debug logging on, each new connection also logs the score cache miss,
+  the API answer and the reason it was allowed.
 
 ## What can refuse a client
 
@@ -83,9 +145,18 @@ save a UCS archive, and deploy one Application Service per BIG-IP.
 
 1. Get the template: download `iApp/MIDEYE_SHIELD.tmpl` from this repository,
    or take the artifact from a run of the **Build iApp template** workflow.
-2. On the BIG-IP: **iApps ›› Templates ›› Import**, and select the file.
-3. **iApps ›› Application Services ›› Create**, choose the `MIDEYE_SHIELD`
-   template, and fill in at least the API base URL, client ID and secret.
+2. As an Administrator, open **iApps ›› Templates ›› Templates**, choose
+   **Import...**, and select the file. A Resource Administrator, or a Manager
+   of one partition, cannot import: on this page, **Import...** and
+   **Create...** are greyed out. After the import, a Resource Administrator can
+   create and reconfigure the Application Service.
+3. Open **iApps ›› Application Services** and choose **Create...**. Give the
+   Application Service a name of up to 29 characters, for example
+   `mideye_shield`. In a partition other than `Common`, the partition name and
+   the service name together can have up to 35 characters. A longer name can
+   make an iRule too long for the BIG-IP, and the deploy then stops and says
+   so. Choose the `MIDEYE_SHIELD` template, and fill in at least the API base
+   URL, client ID and secret.
    Under *HSSR Helper*, choose *Install an HSSR helper for me* (the default
    is *Use an existing HSSR helper*). Set *Dry Run Mode* to **Yes** (the
    default is No) before you attach anything: nothing is refused, and
@@ -99,6 +170,21 @@ save a UCS archive, and deploy one Application Service per BIG-IP.
    under *Virtual Servers with Virtual Patching* when you deploy or reconfigure.
    The list shows every Virtual Server with an HTTP profile, so you can select
    it before or after you attach the iRule.
+
+   To attach, tick the Virtual Servers under *Attach the iRules* in the form,
+   or attach the iRules by hand ([What to attach where](#what-to-attach-where)).
+
+   On a Virtual Server with other iRules, `MIDEYE_SHIELD_CONNECTION` goes
+   first. The form puts it first when the form attaches it. If you attached it
+   by hand, put it first yourself. TMOS runs the `CLIENT_ACCEPTED` of iRules at
+   the same priority in list order
+   ([priority](https://clouddocs.f5.com/api/irules/priority.html)). So a
+   refused address is rejected before your iRules at the default priority act
+   on the connection.
+   `MIDEYE_SHIELD_TRAFFIC` and `MIDEYE_SHIELD_APM` can go anywhere in the
+   list. `MIDEYE_SHIELD_TRAFFIC` checks each request at priority 100, before
+   any iRule at the default priority. `MIDEYE_SHIELD_APM` acts only on its own
+   iRule Event agents.
 5. For an APM Virtual Server, attach `MIDEYE_SHIELD_APM` and add two iRule
    Event agents to the access policy:
    - Add `MIDEYE_SHIELD-VALIDATE_IP` before the logon page. Branch on
@@ -117,10 +203,9 @@ save a UCS archive, and deploy one Application Service per BIG-IP.
 Installation is manual on purpose. Nothing in this repository deploys to a
 BIG-IP, so the path it tests is the path that you follow.
 
-[Deploying](docs/deploying.md) has the settings you choose, upgrades and the
-full back-out steps. An upgrade from 1.0.5 or 1.0.6 in the GUI keeps the
-*Username Salt*. Over iControl REST or tmsh the first reconfigure makes a new
-salt, unless you enter the old one.
+[Upgrading](docs/deploying.md#upgrading) has the upgrade steps.
+[Deploying](docs/deploying.md) also has the settings you choose and the full
+back-out steps.
 
 ## Backing out
 

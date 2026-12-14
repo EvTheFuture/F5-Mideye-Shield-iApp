@@ -10,6 +10,15 @@ source [file join [file dirname [info script]] assert.tcl]
 source [file join [file dirname [info script]] tmsh_commands.tcl]
 # With 1, the box is a safe interpreter (no exec, file or open) and has no exec stub.
 if { ![info exists ::RESTRICTED] } { set ::RESTRICTED 0 }
+# The HSSR iRule and helper Virtual Server on the box, or "throw" to make reading them fail.
+if { ![info exists ::HSSR_ON_BOX] } { set ::HSSR_ON_BOX {/Common/HSSR /Common/HSSR-helper-vs} }
+# The hostname of the unit that runs the deploy, as sys global-settings gives it.
+set ::UNIT_HOSTNAME bigip-lab.example.com
+# Rules already on the box in the app folder, by name: what `ltm rule` lists there.
+set ::BOX_RULES [list]
+
+# The box's other inputs for deploy (see box's spec).
+set ::DEPLOY_SPEC {}
 
 set root [file join [file dirname [info script]] ..]
 set fh [open [file join $root iApp MIDEYE_SHIELD.tmpl] r]
@@ -70,9 +79,13 @@ proc box {groups platform_readable virtuals {cd_refused 0} {folders {}} {spec {}
     $i eval [list set ::CD_REFUSED $cd_refused]
     $i eval [list set ::FOLDERS $folders]
     $i eval [list set ::SPEC $spec]
+    $i eval [list set ::HSSR_ON_BOX $::HSSR_ON_BOX]
+    $i eval [list set ::UNIT_HOSTNAME $::UNIT_HOSTNAME]
+    $i eval [list set ::BOX_RULES $::BOX_RULES]
     $i eval {
         set ::CREATED [list]
         set ::NOTES   [list]
+        set ::SEQ     [list]
         namespace eval ::tmsh {}
         namespace eval ::stub {}
         proc ::stub::has {key} {
@@ -131,6 +144,7 @@ proc box {groups platform_readable virtuals {cd_refused 0} {folders {}} {spec {}
         proc ::tmsh::get_field_value {obj field} {
             if { [lindex $obj 0] eq "dgobj" } {
                 if { [lindex $obj 2] eq "nofield" } { error "field not readable: $field" }
+                if { [lindex $obj 2] eq "norecords" } { error "field not present: $field" }
                 return [lindex $obj 2]
             }
             if { [lindex $obj 0] eq "foldobj" } {
@@ -138,6 +152,14 @@ proc box {groups platform_readable virtuals {cd_refused 0} {folders {}} {spec {}
                 return [lindex $obj 2]
             }
             if { [lindex $obj 0] eq "svcobj" } { return [lindex $obj 1] }
+            if { [lindex $obj 0] eq "vsobj" && [llength $obj] > 4 } {
+                # A direct read by path: the fields the attach reader needs, "field not present" when empty.
+                set attrs [lindex $obj 4]
+                if { $field eq "rules" && [llength [lindex $obj 2]] && [lindex $obj 2] ne "none" } { return [lindex $obj 2] }
+                if { $field eq "profiles" } { return [lindex $obj 3] }
+                foreach {k v} $attrs { if { $k eq $field } { return $v } }
+                error "field not present: $field"
+            }
             if { [lindex $obj 0] eq "vsobj" } {
                 if { $field eq "rules" && [lindex $obj 2] ne "none" && [llength [lindex $obj 2]] } { return [lindex $obj 2] }
                 if { $field eq "profiles" && [lindex $obj 3] ne "throw" } { return [lindex $obj 3] }
@@ -148,7 +170,7 @@ proc box {groups platform_readable virtuals {cd_refused 0} {folders {}} {spec {}
                 asm { return none }
                 apm - ltm { return nominal }
             }
-            return "bigip-lab.example.com"
+            return $::UNIT_HOSTNAME
         }
         # On a BIG-IP the application's own objects are out of tmsh::get_config's
         # sight during a deploy, a reconfigure included.
@@ -182,6 +204,46 @@ proc box {groups platform_readable virtuals {cd_refused 0} {folders {}} {spec {}
                 }
                 return $objs
             }
+            # The other profile kinds the attach reader lists from /Common: tcp by default, the rest on request.
+            if { [regexp {^/(ltm|apm) profile (tcp|fasthttp|fastl4|udp|access) recursive$} $args -> mod kind] } {
+                ::stub::check_folder
+                set objs [list]
+                foreach path [::stub::listed [::stub::opt $kind [expr { $kind eq "tcp" ? {/Common/tcp} : {} }]] 1] {
+                    lappend objs [list httpobj [::stub::rel $path]]
+                }
+                return $objs
+            }
+            # A Virtual Server read by its full path, as the deploy's attach reader does:
+            # {path rules profiles {field value ...}}; a path in "unread_vs" fails to read.
+            if { [regexp {^ltm virtual /} $args] && $::VIRTUALS ne "throw" } {
+                set path [lindex $args 2]
+                foreach v $::VIRTUALS {
+                    if { [lindex $v 0] ne $path } { continue }
+                    if { [lsearch -exact [::stub::opt unread_vs] $path] >= 0 } { error "01070734:3: Configuration error: $path cannot be read" }
+                    set rules [lindex $v 1]
+                    set r [list]
+                    if { $rules ne "none" } { foreach rule $rules { lappend r [::stub::rel $rule] } }
+                    set profiles [expr { [llength $v] > 2 ? [lindex $v 2] : "/Common/http" }]
+                    set p [list]
+                    foreach profile $profiles { lappend p [list profiles [::stub::rel $profile] {context all}] }
+                    set attrs [expr { [llength $v] > 3 ? [lindex $v 3] : {} }]
+                    if { [lsearch -exact $attrs ip-protocol] < 0 } { lappend attrs ip-protocol tcp }
+                    return [list [list vsobj [::stub::rel $path] $r $p $attrs]]
+                }
+            }
+            if { $args eq "ltm rule" || $args eq "ltm rule recursive" } {
+                set objs [list]
+                foreach n $::BOX_RULES { lappend objs [list ruleobj $n] }
+                return $objs
+            }
+            # An HSSR iRule or helper Virtual Server, read by its full path.
+            if { [regexp {^ltm (rule|virtual) /} $args -> kind] } {
+                if { $::HSSR_ON_BOX eq "throw" } { error "01070823:3: Configuration error: read failed" }
+                set path [lindex $args 2]
+                if { [lsearch -exact $::HSSR_ON_BOX $path] >= 0 } { return [list [list hssrobj $path]] }
+                error "01020036:3: The requested [expr { $kind eq "rule" ? "iRule" : "virtual server" }] ($path) was not found."
+            }
+
             if { [string match "*ltm virtual*" $args] } {
                 ::stub::check_folder
                 if { $::VIRTUALS eq "throw" } { error [::stub::opt error_text "01070734:3: Configuration error: cannot read virtual servers"] }
@@ -232,7 +294,6 @@ proc box {groups platform_readable virtuals {cd_refused 0} {folders {}} {spec {}
                 }
                 error "01020036:3: The requested service was not found."
             }
-            if { [string match "*ltm rule*" $args] } { error "01020036:3: The requested iRule was not found." }
             if { [string match "ltm data-group internal *" $args] } {
                 set path [lindex $args 3]
                 set at [lsearch -exact $::GROUPS $path]
@@ -265,12 +326,17 @@ Main Package
                 set spec [lindex $args 0]
                 if { [lrange $spec 0 2] eq "ltm data-group internal" } {
                     lappend ::CREATED [list [lrange $spec 0 1] [lindex $spec 3] $spec]
+                    lappend ::SEQ [list change [lindex $spec 3]]
                     return
                 }
                 lappend ::CREATED [list [lrange $spec 0 1] [lindex $spec 2] $spec]
             } elseif { [lrange $args 0 1] eq "ltm profile" } {
                 lappend ::CREATED [list [lrange $args 0 1] [lindex $args 3] $args]
             } else {
+                # mcpd refuses a rule body over 65535 characters.
+                if { [lrange $args 0 1] eq "ltm rule" && [string length [lindex $args 3]] > 65535 } {
+                    error "01020057:3: The string with more than 65535 characters cannot be stored in a message."
+                }
                 lappend ::CREATED [list [lrange $args 0 1] [lindex $args 2] [lindex $args 3]]
             }
         }
@@ -278,17 +344,25 @@ Main Package
             if { [llength $args] == 1 && [lrange [lindex $args 0] 0 2] eq "ltm data-group internal" } {
                 set spec [lindex $args 0]
                 lappend ::CREATED [list {modify ltm data-group} [lindex $spec 3] $spec]
+                lappend ::SEQ [list change [lindex $spec 3]]
+                return
+            }
+            if { [llength $args] == 1 && [lrange [lindex $args 0] 0 1] eq "ltm virtual" } {
+                if { [::stub::has modify_error] } { error [::stub::opt modify_error] }
+                lappend ::CREATED [list {modify ltm virtual} [lindex [lindex $args 0] 2] [lindex $args 0]]
+                lappend ::SEQ [list change [lindex [lindex $args 0] 2]]
                 return
             }
             lappend ::CREATED [list modify $args ""]
         }
-        proc puts {args} { lappend ::NOTES [lindex $args end] }
+        proc puts {args} { lappend ::NOTES [lindex $args end]; lappend ::SEQ [list note [lindex $args end]] }
     }
     return $i
 }
 # Returns the created objects as a list of {kind name body} triples.
-proc deploy {answers {groups ""} {platform_readable 1} {virtuals {}} {cd_refused 0} {folders {}}} {
-    set i [box $groups $platform_readable $virtuals $cd_refused $folders]
+proc deploy {answers {groups ""} {platform_readable 1} {virtuals {}} {cd_refused 0} {folders {}} {spec {}}} {
+    if { $spec eq "" } { set spec $::DEPLOY_SPEC }
+    set i [box $groups $platform_readable $virtuals $cd_refused $folders $spec]
     foreach {name value} $answers { $i eval [list set ::$name $value] }
     set failed [catch { $i eval $::implementation } err]
     set ::PWD_AFTER [$i eval {set ::PWD}]
@@ -296,6 +370,7 @@ proc deploy {answers {groups ""} {platform_readable 1} {virtuals {}} {cd_refused
     set created [$i eval {set ::CREATED}]
     set ::CREATED_AFTER $created
     set ::NOTES [$i eval {set ::NOTES}]
+    set ::SEQ_AFTER [$i eval {set ::SEQ}]
     set ::LISTINGS [$i eval {set ::LISTINGS}]
     set ::FOLDER_READS_AFTER [$i eval {set ::FOLDER_READS}]
     interp delete $i
@@ -308,11 +383,18 @@ proc created_body {created kind name} {
     }
     error "$kind $name was not created"
 }
+# The records field as a BIG-IP returns it (measured, TMOS 21.1, 2026-12-11): a list with one element per key.
+# One key: {records K {\n    data V\n}}. Several keys: {records K1 {...}} {records K2 {...}} ...
+proc mrecs {args} {
+    set out [list]
+    foreach {key value} $args { lappend out "records $key \{\n    data $value\n\}" }
+    return $out
+}
 # The store's records as tmsh::get_field_value returns them (measured on a BIG-IP).
 proc store_records {salt} { return "\{records salt \{\n    data $salt\n\}\}" }
-# The salt the deploy put in COMMON.
+# The salt the deploy put in SETTINGS.
 proc salt_after {created} {
-    array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_COMMON]]
+    array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_SETTINGS]]
     return $st(MIDEYE_SHIELD_username_salt)
 }
 proc created_names {created} {
@@ -329,6 +411,8 @@ proc statics_of {body} {
         namespace eval ::static {}
         proc when {event args} { if { $event eq "RULE_INIT" } { uplevel #0 [lindex $args end] } }
         proc call {target args} { return [uplevel 1 [linsert $args 0 [lindex [split $target ":"] end]]] }
+        # In TMM, machine is the hostname of the unit that loads the rule.
+        set ::tcl_platform(machine) bigip-unit-2.example.net
     }
     $i eval $body
     set out [list]
@@ -341,7 +425,17 @@ proc statics_of {body} {
     return $out
 }
 
-set RULES {MIDEYE_SHIELD_APM MIDEYE_SHIELD_CERT_CHECK MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_CONNECTION MIDEYE_SHIELD_FILTER MIDEYE_SHIELD_TRAFFIC MIDEYE_SHIELD_VPATCH}
+# Library rules are created under a name that carries the build version.
+foreach line $tmpl {
+    if { [regexp {^# IAPP_VERSION:\s*(\S+)} $line -> BUILD_VERSION] } { break }
+}
+set SUFFIX _[string map {. _} $BUILD_VERSION]
+set LIBRARIES {MIDEYE_SHIELD_CERT_CHECK_LIB MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_EVENT_BUFFER MIDEYE_SHIELD_FILTER MIDEYE_SHIELD_TRAFFIC_LIB MIDEYE_SHIELD_VPATCH}
+set ATTACHED {MIDEYE_SHIELD_APM MIDEYE_SHIELD_CERT_CHECK MIDEYE_SHIELD_CONNECTION MIDEYE_SHIELD_TRAFFIC}
+proc lib {name} { return $name$::SUFFIX }
+set RULES [list MIDEYE_SHIELD_SETTINGS]
+foreach l $LIBRARIES { lappend RULES [lib $l] }
+set RULES [concat $RULES $ATTACHED]
 set W /Common/MIDEYE_SHIELD_WHITELIST
 set B /Common/MIDEYE_SHIELD_BLACKLIST
 set S /Common/MIDEYE_SHIELD_USERNAME_SALT
@@ -355,7 +449,7 @@ set names [created_names $created]
 foreach r $RULES {
     assert {[lsearch -exact $names "ltm rule $r"] >= 0} "deploy creates $r"
 }
-assert {[lsearch -exact $names "ltm rule MIDEYE_SHIELD_HSSR"] < 0} "an existing HSSR is not reinstalled"
+assert {[lsearch -glob $names "ltm rule MIDEYE_SHIELD_HSSR*"] < 0} "an existing HSSR is not reinstalled"
 
 foreach r $RULES {
     set body [created_body $created "ltm rule" $r]
@@ -364,15 +458,30 @@ foreach r $RULES {
     assert {![regexp {__[a-z][a-z_]*__} $body]} "$r has no placeholder left after substitution"
 }
 
-set common [created_body $created "ltm rule" MIDEYE_SHIELD_COMMON]
-array set st [statics_of $common]
+set common [created_body $created "ltm rule" [lib MIDEYE_SHIELD_COMMON]]
+array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_SETTINGS]]
 assert {$st(MIDEYE_SHIELD_api_base_url) eq "https://shield.prod.mideye.com/api/v2"} \
     "a form answer reaches its static"
-assert {$st(MIDEYE_SHIELD_traffic_device_hostname) eq "bigip-lab.example.com"} \
-    "the device hostname resolved at deploy time reaches TRAFFIC's source id"
+array set cst [statics_of $common]
+assert {![info exists st(MIDEYE_SHIELD_traffic_device_hostname)] \
+        && $cst(MIDEYE_SHIELD_traffic_device_hostname) eq "bigip-unit-2.example.net"} \
+    "the unit that loads COMMON names the sensor, not the unit that deployed it"
+# Config sync copies the deploying unit's rule text to its HA peer.
+set stored [list $W "" $B "" $S [store_records abc123XYZ]]
+set on_unit_1 [deploy $defaults $stored]
+set ::UNIT_HOSTNAME bigip-unit-2.example.net
+set on_unit_2 [deploy $defaults $stored]
+set ::UNIT_HOSTNAME bigip-lab.example.com
+foreach r $RULES {
+    assert {[created_body $on_unit_1 "ltm rule" $r] eq [created_body $on_unit_2 "ltm rule" $r]} \
+        "$r is the same text whichever unit of an HA pair deploys it"
+}
 regexp -line {^# IAPP_VERSION:\s*(\S+)} [join $::tmpl "\n"] -> stamped
 assert {$st(MIDEYE_SHIELD_iapp_version) eq $stamped && [regexp {^\d+(\.\d+){0,2}$} $stamped]} \
-    "the version the generator stamped reaches COMMON's User-Agent ($stamped)"
+    "the version the generator stamped reaches the settings the User-Agent reads ($stamped)"
+assert {[string first "v$stamped " $common] >= 0 && [string first "MideyeShield-iApp/$stamped" $common] >= 0} \
+    "the created COMMON starts its log lines and its User-Agent with the stamped version"
+assert {[string first "__iapp_version__" $common] < 0} "no version placeholder is left in COMMON"
 assert {$st(MIDEYE_SHIELD_vpatch_off) eq "0" && $st(MIDEYE_SHIELD_vpatch_monitor_only) eq "1"} \
     "the virtual patching switches default to off No and Monitor only Yes"
 assert {$st(MIDEYE_SHIELD_traffic_blank_query_values) eq "0"} "Blank query values defaults to No"
@@ -385,9 +494,9 @@ foreach {name value} $defaults {
         default { lappend answers_switched $name $value }
     }
 }
-array set switched [statics_of [created_body [deploy $answers_switched] "ltm rule" MIDEYE_SHIELD_COMMON]]
+array set switched [statics_of [created_body [deploy $answers_switched] "ltm rule" MIDEYE_SHIELD_SETTINGS]]
 assert {$switched(MIDEYE_SHIELD_vpatch_off) eq "1" && $switched(MIDEYE_SHIELD_vpatch_monitor_only) eq "0"} \
-    "the answers Turn Off Yes and Monitor only No reach COMMON's statics"
+    "the answers Turn Off Yes and Monitor only No reach the settings rule's statics"
 
 # A reconfigure from tmsh runs on the stored answers only, so a service last
 # configured before a question existed has no answer for it. These are the
@@ -420,11 +529,37 @@ set T /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_TRAFFIC
 set F /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_FILTER
 set V [list [list /Common/vs_a [list $T $F]] [list /Common/vs_b [list $T]] [list /Other/vs_c [list $F]] [list /Other/vs_d [list $T]] [list /Common/vs_e [list $T $F]] [list /Common/vs_none none] [list /Common/web.app/web_vs [list $T]]]
 set created_without [deploy $kept]
-array set absent [statics_of [created_body $created_without "ltm rule" MIDEYE_SHIELD_COMMON]]
+array set absent [statics_of [created_body $created_without "ltm rule" MIDEYE_SHIELD_SETTINGS]]
 # Each deploy generates its own username salt.
 set absent(MIDEYE_SHIELD_username_salt) $st(MIDEYE_SHIELD_username_salt)
 assert {[lsort -stride 2 [array get absent]] eq [lsort -stride 2 [array get st]]} \
-    "COMMON holds the same statics when the later answers are absent"
+    "the settings rule holds the same statics when the later answers are absent"
+
+# Upstream 1.0.4's form had no Traffic section: 1.0.5's answers without its five.
+set answers_1_0_4 [list]
+foreach name $answers_1_0_5 {
+    if { ![string match traffic__* $name] } { lappend answers_1_0_4 $name }
+}
+assert {[llength $answers_1_0_4] == 31} "upstream 1.0.4's form had 31 answers"
+set kept_1_0_4 [list]
+foreach {name value} $defaults {
+    if { [lsearch -exact $answers_1_0_4 $name] >= 0 } { lappend kept_1_0_4 $name $value }
+}
+set failed_1_0_4 [catch { deploy $kept_1_0_4 } created_1_0_4]
+assert {!$failed_1_0_4} "a reconfigure from tmsh of a service last set on upstream 1.0.4 deploys[expr { $failed_1_0_4 ? ": $created_1_0_4" : "" }]"
+if { !$failed_1_0_4 } {
+    foreach rule [list [lib MIDEYE_SHIELD_COMMON] MIDEYE_SHIELD_SETTINGS MIDEYE_SHIELD_TRAFFIC] {
+        array unset before
+        array unset after
+        array set before [statics_of [created_body $created "ltm rule" $rule]]
+        array set after [statics_of [created_body $created_1_0_4 "ltm rule" $rule]]
+        if { [info exists after(MIDEYE_SHIELD_username_salt)] } {
+            set after(MIDEYE_SHIELD_username_salt) $before(MIDEYE_SHIELD_username_salt)
+        }
+        assert {[lsort -stride 2 [array get after]] eq [lsort -stride 2 [array get before]]} \
+            "$rule holds the form's defaults when the 1.0.4 service has no Traffic answers"
+    }
+}
 assert {$st(MIDEYE_SHIELD_platform_version) eq "17.1.1.3" && $st(MIDEYE_SHIELD_platform_build) eq "0.0.5"} \
     "the TMOS version and build tmsh shows, point release included, reach the User-Agent"
 assert {$st(MIDEYE_SHIELD_platform_modules) eq "apm ltm"} \
@@ -437,7 +572,7 @@ assert {[string first "call /Common/HSSR::http_req" $common] >= 0} \
     "an existing HSSR answer becomes COMMON's call target"
 array set tr [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_TRAFFIC]]
 assert {[info exists tr(MIDEYE_SHIELD_traffic_max_record)]} "the substituted TRAFFIC body loads"
-set filter_body [created_body $created "ltm rule" MIDEYE_SHIELD_FILTER]
+set filter_body [created_body $created "ltm rule" [lib MIDEYE_SHIELD_FILTER]]
 assert {![catch { statics_of $filter_body }]} "the substituted FILTER body loads"
 set filter_events [list]
 foreach {whole start event} [regexp -all -inline {(^|\n)when\s+(\w+)} $filter_body] { lappend filter_events $event }
@@ -458,7 +593,7 @@ proc ticked_of {body} {
     return $out
 }
 proc ticked_after {answers {virtuals {}}} {
-    return [ticked_of [created_body [deploy $answers "" 1 $virtuals] "ltm rule" MIDEYE_SHIELD_COMMON]]
+    return [ticked_of [created_body [deploy $answers "" 1 $virtuals] "ltm rule" MIDEYE_SHIELD_SETTINGS]]
 }
 # The tcl blocks of the question whose header matches $header.
 proc question_blocks {header} {
@@ -720,15 +855,16 @@ array set a $defaults
 set a(hssr__mode) install
 set created [deploy [array get a]]
 set names [created_names $created]
-assert {[lsearch -exact $names "ltm rule MIDEYE_SHIELD_HSSR"] >= 0}        "install mode creates the HSSR iRule"
+assert {[lsearch -exact $names "ltm rule MIDEYE_SHIELD_HSSR[set SUFFIX]"] >= 0} "install mode creates the HSSR iRule under the build's name"
+assert {[lsearch -exact $names "ltm rule MIDEYE_SHIELD_HSSR"] < 0} "and not under a plain name"
 assert {[lsearch -exact $names "ltm rule MIDEYE_SHIELD_HSSR_helper"] >= 0} "install mode creates the HSSR helper iRule"
 assert {[lsearch -exact $names "ltm virtual MIDEYE_SHIELD_HSSR_helper_vs"] >= 0} "install mode creates the helper virtual server"
-set common [created_body $created "ltm rule" MIDEYE_SHIELD_COMMON]
-array set st [statics_of $common]
-assert {[string first "call /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_HSSR::http_req" $common] >= 0} \
+set common [created_body $created "ltm rule" [lib MIDEYE_SHIELD_COMMON]]
+array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_SETTINGS]]
+assert {[string first "call /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_HSSR${SUFFIX}::http_req" $common] >= 0} \
     "install mode points COMMON at the HSSR it installed"
 assert {$st(MIDEYE_SHIELD_hssr_helper_vs) eq "/Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_HSSR_helper_vs"} \
-    "install mode points COMMON at the helper virtual server it created"
+    "install mode names the helper virtual server it created"
 
 set vs [created_body $created "ltm virtual" MIDEYE_SHIELD_HSSR_helper_vs]
 set profile [created_body $created "ltm profile" MIDEYE_SHIELD_HSSR_serverssl]
@@ -753,6 +889,150 @@ assert {[string first "rules \{ MIDEYE_SHIELD_HSSR_helper \}" $vs] >= 0} "and on
 assert {[lsearch -exact [created_names $created] "ltm profile MIDEYE_SHIELD_HSSR_serverssl"] < 0} \
     "and no verifying profile is created"
 
+# --- library names carry the build version -----------------------------------------
+proc rule_order {created} {
+    set out [list]
+    foreach c $created { if { [lindex $c 0] eq "ltm rule" } { lappend out [lindex $c 1] } }
+    return $out
+}
+# True when the deploy modified a rule: a modify is recorded as {modify <args> ""}.
+proc rule_modified {created} {
+    foreach c $created {
+        if { [lindex $c 0] ne "modify" } { continue }
+        set args [lindex $c 1]
+        if { [llength $args] == 1 } { set args [lindex $args 0] }
+        if { [lrange $args 0 1] eq "ltm rule" } { return 1 }
+    }
+    return 0
+}
+set created [deploy $defaults]
+set order [rule_order $created]
+set at_settings [lsearch -exact $order MIDEYE_SHIELD_SETTINGS]
+assert {$at_settings == 0} "deploy creates SETTINGS first"
+set last_lib -1
+foreach l $LIBRARIES { set last_lib [expr { max($last_lib, [lsearch -exact $order [lib $l]]) }] }
+set first_attached 1000
+foreach r $ATTACHED { set first_attached [expr { min($first_attached, [lsearch -exact $order $r]) }] }
+assert {$at_settings < $last_lib && $last_lib < $first_attached && [lsearch -exact $order [lib MIDEYE_SHIELD_COMMON]] > $at_settings}     "every library is created after SETTINGS and before every attached rule"
+foreach l $LIBRARIES {
+    assert {[lsearch -exact $order $l] < 0} "$l is not created under its plain name"
+}
+assert {![rule_modified $created]} "no rule is modified"
+
+# A changed form answer changes SETTINGS, never a library body: a library has no form value in it.
+array set b $defaults
+set b(api__timeout) 7
+set changed [deploy [array get b]]
+foreach l $LIBRARIES {
+    assert {[created_body $created "ltm rule" [lib $l]] eq [created_body $changed "ltm rule" [lib $l]]}         "the $l body is the same whatever the form says"
+}
+assert {[created_body $created "ltm rule" MIDEYE_SHIELD_SETTINGS] ne [created_body $changed "ltm rule" MIDEYE_SHIELD_SETTINGS]}     "and SETTINGS holds the form's answer"
+
+# Existing HSSR: no body names the bundled library; install: every call names the versioned one.
+foreach r $RULES {
+    assert {[string first "MIDEYE_SHIELD_HSSR_" [created_body $created "ltm rule" $r]] < 0} "existing mode: $r never names the bundled HSSR"
+}
+array set a $defaults
+set a(hssr__mode) install
+set installed [deploy [array get a]]
+set body [created_body $installed "ltm rule" [lib MIDEYE_SHIELD_COMMON]]
+assert {[string first "/MIDEYE_SHIELD_HSSR::" $body] < 0 && [string first "/MIDEYE_SHIELD_HSSR${SUFFIX}::http_req" $body] >= 0}     "install mode: COMMON calls the versioned HSSR rule that is created"
+created_body $installed "ltm rule" MIDEYE_SHIELD_HSSR$SUFFIX
+assert {[string first "MIDEYE_SHIELD_HSSR_helper" [created_body $installed "ltm virtual" MIDEYE_SHIELD_HSSR_helper_vs]] >= 0}     "the helper rule and Virtual Server keep their names"
+set installed_order [rule_order $installed]
+set hssr_at [lsearch -exact $installed_order MIDEYE_SHIELD_HSSR$SUFFIX]
+set last_lib_at -1
+foreach l $LIBRARIES { set last_lib_at [expr { max($last_lib_at, [lsearch -exact $installed_order [lib $l]]) }] }
+assert {$hssr_at > $last_lib_at && $hssr_at < [lsearch -exact $installed_order MIDEYE_SHIELD_APM]}     "the HSSR library is created after the last library and before the first attached rule"
+assert {[lsearch -exact $installed_order MIDEYE_SHIELD_HSSR_helper] > [lsearch -exact $installed_order MIDEYE_SHIELD_TRAFFIC]}     "the HSSR helper rule comes after the attached rules"
+
+# Rules already on the box under plain names (an earlier build), listed by the fake box.
+# The deploy has no delete stub: a delete would fail it. It must complete, create no rule
+# under a plain library name, and modify none.
+set ::BOX_RULES {MIDEYE_SHIELD_COMMON MIDEYE_SHIELD_FILTER}
+set old_box [deploy $defaults]
+assert {[lsearch -exact [rule_order $old_box] MIDEYE_SHIELD_COMMON] < 0 && [lsearch -exact [rule_order $old_box] MIDEYE_SHIELD_FILTER] < 0}     "with plain COMMON and FILTER on the box, the deploy creates no rule under those names"
+assert {![rule_modified $old_box]} "and modifies no rule"
+assert {[lsearch -exact [rule_order $old_box] [lib MIDEYE_SHIELD_COMMON]] >= 0} "and creates this build's COMMON beside them"
+set ::BOX_RULES {}
+
+# Call paths in every created body name this build's libraries.
+foreach r $RULES {
+    set text [created_body $created "ltm rule" $r]
+    foreach l $LIBRARIES {
+        set lname [string range $l 14 end]
+        assert {![regexp "/MIDEYE_SHIELD_${lname}::" $text]} "$r has no call to the plain $lname library"
+    }
+}
+
+# Every call target in every created body is a rule this deploy created, and the library rules are
+# exactly the source tree's libraries under this build's suffix.
+proc source_rule_names {} {
+    set out [list]
+    foreach f [glob -directory [file join $::root iRules] *.tcl] { lappend out [file rootname [file tail $f]] }
+    return [lsort $out]
+}
+proc check_call_targets {label created customer_hssr} {
+    set made [list]
+    foreach c $created { if { [lindex $c 0] eq "ltm rule" } { lappend made [lindex $c 1] } }
+    set bodies 0
+    foreach c $created {
+        if { [lindex $c 0] ne "ltm rule" } { continue }
+        incr bodies
+        # The bundled HSSR rules are verbatim vendor text: their comments show example call paths.
+        if { [string match MIDEYE_SHIELD_HSSR* [lindex $c 1]] } { continue }
+        set text [lindex $c 2]
+        set stray [list]
+        foreach {whole path} [regexp -all -inline {\mcall\s+(\S+?)::} $text] {
+            set target [lindex [split $path /] end]
+            if { [lsearch -exact $made $target] < 0 && !($customer_hssr ne "" && $path eq $customer_hssr) } { lappend stray $path }
+        }
+        assert {[llength $stray] == 0} "$label: [lindex $c 1] calls only rules this deploy created ([lsort -unique $stray])"
+    }
+    assert {$bodies >= 8} "$label: the deploy created its rule bodies ($bodies)"
+    set libs [list]
+    foreach r $made {
+        if { [string match MIDEYE_SHIELD_* $r] && [lsearch -exact [concat $::ATTACHED MIDEYE_SHIELD_SETTINGS MIDEYE_SHIELD_HSSR_helper] $r] < 0 } { lappend libs $r }
+    }
+    set want [list]
+    foreach r [source_rule_names] {
+        if { [lsearch -exact [concat $::ATTACHED MIDEYE_SHIELD_SETTINGS] $r] < 0 } { lappend want $r$::SUFFIX }
+    }
+    if { $customer_hssr eq "" } { lappend want MIDEYE_SHIELD_HSSR$::SUFFIX }
+    assert {[lsort $libs] eq [lsort $want]} "$label: the created libraries are the source tree's under suffix $::SUFFIX ([lsort $libs])"
+}
+array set d0 $defaults
+check_call_targets "existing HSSR" $created $d0(hssr__irule)
+check_call_targets "installed HSSR" $installed ""
+set made_calls [regexp -all {\mcall\s+/} [created_body $created "ltm rule" [lib MIDEYE_SHIELD_COMMON]]]
+assert {$made_calls > 50} "the call-target check sees COMMON's calls ($made_calls)"
+assert {[regexp {\mcall\s+/Common/HSSR::http_req} [created_body $created "ltm rule" [lib MIDEYE_SHIELD_COMMON]]]}     "existing mode: COMMON calls the customer's own HSSR path"
+
+# --- existing mode checks the HSSR names ---------------------------------------
+set ::HSSR_ON_BOX {/Common/HSSR}
+assert {[catch { deploy $defaults } err] && [string first "the HSSR helper Virtual Server /Common/HSSR-helper-vs does not exist on this BIG-IP" $err] >= 0} \
+    "existing mode refuses a missing helper and names it"
+assert {[lsearch -glob [created_names $::CREATED_AFTER] "ltm rule *"] < 0} "and creates no iRule"
+set ::HSSR_ON_BOX {/Common/HSSR-helper-vs}
+assert {[catch { deploy $defaults } err] && [string first "the HSSR iRule /Common/HSSR does not exist on this BIG-IP" $err] >= 0} \
+    "existing mode refuses a missing HSSR iRule and names it"
+set ::HSSR_ON_BOX {/Common/HSSR /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_HSSR_helper_vs}
+array set a $defaults
+set a(hssr__helper_vs) /Common/MIDEYE_SHIELD.app/MIDEYE_SHIELD_HSSR_helper_vs
+assert {[catch { deploy [array get a] } err] && [string first "is one of this Application Service's own objects" $err] >= 0} \
+    "existing mode refuses a helper inside the service's own folder, even one that exists"
+assert {[lsearch -glob [created_names $::CREATED_AFTER] "ltm rule *"] < 0} "and creates no iRule"
+set ::HSSR_ON_BOX throw
+assert {![catch { deploy $defaults } err]} "a read that fails for another reason does not stop the deploy ($err)"
+assert {[lsearch -glob $::NOTES "*could not check that the HSSR iRule /Common/HSSR exists*"] >= 0} "and it says so"
+set ::HSSR_ON_BOX {}
+array set a $defaults
+set a(hssr__mode) install
+assert {![catch { deploy [array get a] } err]} "install mode does not look for the objects it creates ($err)"
+set ::HSSR_ON_BOX {/Common/HSSR /Common/HSSR-helper-vs}
+set common_existing [created_body [deploy $defaults] "ltm rule" [lib MIDEYE_SHIELD_COMMON]]
+assert {[string first "(HSSR iRule /Common/HSSR)" $common_existing] >= 0} "the deployed COMMON names the HSSR iRule it calls"
+
 # --- existing-mode paths ----------------------------------------------------------
 array set a $defaults
 set a(hssr__irule) {/Common/HSSR]; log local0. x; set y [x}
@@ -765,7 +1045,7 @@ assert {[catch { deploy [array get a] }]} "so does a relative helper Virtual Ser
 set threw [catch { set created [deploy $defaults "" 0] } err]
 if { $threw } { puts "  $err" }
 assert {$threw == 0} "a platform tmsh cannot read never fails the deploy"
-array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_COMMON]]
+array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_SETTINGS]]
 assert {$st(MIDEYE_SHIELD_platform_version) eq "" && $st(MIDEYE_SHIELD_platform_build) eq ""
         && $st(MIDEYE_SHIELD_platform_modules) eq ""} "and leaves the platform not known"
 
@@ -996,12 +1276,291 @@ set a(api__client_secret) "s[format %c 125]cr[format %c 123]t"
 set threw [catch { set created [deploy [array get a]] } err]
 if { $threw } { puts "  $err" }
 assert {$threw == 0} "hostile answers do not break the deploy"
-array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_COMMON]]
+array set st [statics_of [created_body $created "ltm rule" MIDEYE_SHIELD_SETTINGS]]
 assert {$st(MIDEYE_SHIELD_api_base_url) eq {https://x/"quoted"\path$var[cmd]}} \
     "a quote, backslash, dollar and brackets in an answer reach the static intact"
 assert {$st(MIDEYE_SHIELD_traffic_sensor_id) eq {sensor "one"}} \
     "a quoted sensor id reaches TRAFFIC's static intact"
 assert {$st(MIDEYE_SHIELD_api_client_secret) eq "s[format %c 125]cr[format %c 123]t"} \
     "an unbalanced brace in the secret reaches the static intact"
+
+# --- the deploy applies the attach plan -----------------------------------------------
+set APP /Common/MIDEYE_SHIELD.app
+set REC /Common/MIDEYE_SHIELD_ATTACHED
+set OWN_TRAFFIC $APP/MIDEYE_SHIELD_TRAFFIC
+set OWN_CONNECTION $APP/MIDEYE_SHIELD_CONNECTION
+set TCP_HTTP {/Common/http /Common/tcp}
+
+# A deploy that answers the attach fields. ticks is {IRULE {path ...} ...}; rec is the record's records
+# value, or MISSING for a record that does not exist. Returns the created and modified objects.
+proc attach_deploy {ticks virtuals rec {spec {}} {cd_refused 0}} {
+    set answers $::defaults
+    foreach {ir paths} $ticks {
+        set lc [string tolower $ir]
+        lappend answers attach__${lc}_status x attach__${lc} $paths
+    }
+    set groups [list $::W "" $::B "" $::S [store_records abc123XYZ]]
+    if { $rec ne "MISSING" } { lappend groups $::REC $rec }
+    set ::DEPLOY_SPEC $spec
+    set failed [catch { deploy $answers $groups 1 $virtuals $cd_refused } err]
+    set ::DEPLOY_SPEC {}
+    if { $failed } { error $err }
+    return $::CREATED_AFTER
+}
+proc virtual_modifies {created} {
+    set out [list]
+    foreach c $created { if { [lindex $c 0] eq "modify ltm virtual" } { lappend out [lindex $c 2] } }
+    return $out
+}
+proc record_writes {created} {
+    set out [list]
+    foreach c $created {
+        if { [lindex $c 1] eq $::REC } { lappend out [lindex $c 2] }
+    }
+    return $out
+}
+proc attach_notes {} {
+    set out [list]
+    foreach n $::NOTES {
+        if { [regexp {^Mideye Shield: (attached |removed |did not |could not read the Virtual|.* was attached by hand|.* no longer exists)} $n] } { lappend out $n }
+    }
+    return $out
+}
+
+# Answers from 1.0.7 have no status fields: the record is not read, and no Virtual Server changes.
+set vs [list [list /Common/vs1 none $TCP_HTTP]]
+set c [deploy [concat $defaults [list attach__traffic [list /Common/vs1]]] [list $W "" $B "" $S [store_records abc123XYZ] $REC [mrecs /Common/vs1 TRAFFIC]] 1 $vs]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {} && [attach_notes] eq {} && $::READS_AFTER eq {}} \
+    "upgrade_changes_no_virtual_server: answers without status fields change nothing, read nothing, log nothing"
+
+# A tick attaches once: the second, identical deploy finds the iRule there and the record written.
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs MISSING]
+assert {[virtual_modifies $c] eq [list "ltm virtual /Common/vs1 rules \{ $OWN_TRAFFIC \}"]} \
+    "tick_attaches_once: the first deploy modifies the Virtual Server once, with the full path ([virtual_modifies $c])"
+set vs_after [list [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP]]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs_after [mrecs /Common/vs1 TRAFFIC]]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {} && [attach_notes] eq {}} \
+    "tick_attaches_once: a second identical deploy changes and logs nothing"
+
+# Unticking removes only what the record holds, and keeps the other iRules in order.
+set other /Common/customer_rule
+set copy /Common/Other.app/MIDEYE_SHIELD_TRAFFIC
+set vs [list \
+    [list /Common/vs1 [list $other $OWN_TRAFFIC $copy] $TCP_HTTP] \
+    [list /Common/vs2 [list $OWN_TRAFFIC] $TCP_HTTP] \
+]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC]]
+assert {[virtual_modifies $c] eq [list "ltm virtual /Common/vs1 rules \{ $other $copy \}"]} \
+    "untick_removes_only_recorded: the recorded iRule goes, another copy stays, and a Virtual Server not in the record is not touched ([virtual_modifies $c])"
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records none"]} \
+    "untick_removes_only_recorded: the record is emptied with records none ([record_writes $c])"
+# record_parse_measured_shape: several recorded keys, each unticked.
+set vs [list \
+    [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP] \
+    [list /Common/vs2 [list $OWN_TRAFFIC] $TCP_HTTP] \
+    [list /Common/vs3 [list $OWN_TRAFFIC] $TCP_HTTP] \
+]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 CONNECTION,TRAFFIC /Common/vs2 TRAFFIC]]
+assert {[lsort [virtual_modifies $c]] eq [list "ltm virtual /Common/vs1 rules none" "ltm virtual /Common/vs2 rules none"]} \
+    "record_parse_measured_shape: each recorded Virtual Server loses the iRule and a third is not touched ([virtual_modifies $c])"
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records replace-all-with \{ /Common/vs1 \{ data CONNECTION \} \}"]} \
+    "record_parse_measured_shape: the other iRule stays in the record ([record_writes $c])"
+# ours_wins_over_copy_in_any_order: a copy listed before ours does not hide ours from the untick.
+set vs [list [list /Common/vs1 [list $copy $OWN_TRAFFIC] $TCP_HTTP] [list /Common/vs2 [list $OWN_TRAFFIC $copy] $TCP_HTTP]]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC /Common/vs2 TRAFFIC]]
+assert {[lsort [virtual_modifies $c]] eq [lsort [list "ltm virtual /Common/vs1 rules \{ $copy \}" "ltm virtual /Common/vs2 rules \{ $copy \}"]]} \
+    "ours_wins_over_copy_in_any_order: ours is removed whichever comes first ([virtual_modifies $c])"
+set vs [list [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP]]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC]]
+assert {[virtual_modifies $c] eq [list "ltm virtual /Common/vs1 rules none"]} \
+    "untick_removes_only_recorded: an emptied rules list is written as none ([virtual_modifies $c])"
+
+# An owned Virtual Server is never written, and the skip is logged.
+set vs [list [list /Common/vs1 none $TCP_HTTP {app-service /Common/svc.app/svc}]]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs MISSING]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {}} "owned_is_never_modified: no modify, no record write"
+assert {[attach_notes] eq [list "Mideye Shield: did not attach TRAFFIC to /Common/vs1: another service owns it."]} \
+    "owned_is_never_modified: the skip is logged ([attach_notes])"
+
+# A modify that raises fails the deploy, and the record is not written.
+set vs [list [list /Common/vs1 none $TCP_HTTP]]
+set failed [catch { attach_deploy [list TRAFFIC [list /Common/vs1]] $vs MISSING [list modify_error "01070734:3: refused"] } err]
+assert {$failed && [string first "refused" $err] >= 0 && [record_writes $::CREATED_AFTER] eq {}} \
+    "modify_error_fails_the_deploy: the deploy raises and the record is not written ($err)"
+
+# The box names a rule in the service's folder relative to it: it still compares as a full path.
+set vs [list [list /Common/vs1 [list $APP/hand_rule $OWN_TRAFFIC] $TCP_HTTP]]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs MISSING]
+assert {[virtual_modifies $c] eq {} && [attach_notes] eq [list "Mideye Shield: TRAFFIC on /Common/vs1 was attached by hand. The iApp now manages it."] \
+    && [record_writes $c] eq [list "ltm data-group internal $REC type string app-service none records add \{ /Common/vs1 \{ data TRAFFIC \} \}"]} \
+    "rule_names_compare_as_full_paths: a rule named relative to the folder is found, so no second add ([virtual_modifies $c])"
+set vs [list [list /Common/vs1 [list $APP/hand_rule] $TCP_HTTP]]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs MISSING]
+assert {[virtual_modifies $c] eq [list "ltm virtual /Common/vs1 rules \{ $APP/hand_rule $OWN_TRAFFIC \}"]} \
+    "rule_names_compare_as_full_paths: the rewritten list holds full paths ([virtual_modifies $c])"
+
+# A Virtual Server that cannot be read is skipped, and its record entry stays.
+set vs [list [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP]]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC] [list unread_vs /Common/vs1]]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {}} "unread_is_skipped_and_keeps_its_record: unticked, no modify and no record write"
+assert {[attach_notes] eq [list "Mideye Shield: did not remove TRAFFIC from /Common/vs1: it could not be read."]} \
+    "unread_is_skipped_and_keeps_its_record: the skip is logged ([attach_notes])"
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs [mrecs /Common/vs1 TRAFFIC] [list unread_vs /Common/vs1]]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {}} "unread_is_skipped_and_keeps_its_record: ticked, no modify and no record write"
+assert {[attach_notes] eq [list "Mideye Shield: did not attach TRAFFIC to /Common/vs1: it could not be read."]} \
+    "unread_is_skipped_and_keeps_its_record: the ticked skip is logged ([attach_notes])"
+
+# The record: the three write forms, and no write for a new empty record.
+set vs [list [list /Common/vs1 none $TCP_HTTP] [list /Common/vs2 none $TCP_HTTP]]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1 /Common/vs2]] $vs MISSING]
+assert {[record_writes $c] eq [list "ltm data-group internal $REC type string app-service none records add \{ /Common/vs1 \{ data TRAFFIC \} /Common/vs2 \{ data TRAFFIC \} \}"]} \
+    "record_write_forms: a new record is created ([record_writes $c])"
+set c [attach_deploy [list TRAFFIC [list /Common/vs1 /Common/vs2]] $vs [mrecs /Common/vs1 CONNECTION]]
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records replace-all-with \{ /Common/vs1 \{ data CONNECTION,TRAFFIC \} /Common/vs2 \{ data TRAFFIC \} \}"]} \
+    "record_write_forms: an existing record is replaced ([record_writes $c])"
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs norecords]
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records replace-all-with \{ /Common/vs1 \{ data TRAFFIC \} \}"]} \
+    "record_write_forms: a record with no records field is an empty record that exists ([record_writes $c])"
+set c [attach_deploy {TRAFFIC {}} $vs MISSING]
+assert {[record_writes $c] eq {} && [virtual_modifies $c] eq {}} "record_write_forms: a new empty record is not written"
+set c [attach_deploy {TRAFFIC {}} $vs norecords]
+assert {[record_writes $c] eq {}} "record_write_forms: an existing empty record that stays empty is not written"
+
+# A record that cannot be read stops the deploy before any change.
+foreach bad {throw nofield} {
+    set vs [list [list /Common/vs1 none $TCP_HTTP]]
+    set failed [catch { attach_deploy [list TRAFFIC [list /Common/vs1]] $vs $bad } err]
+    assert {$failed && [string first "Mideye Shield: could not read the record of attached iRules in $REC (" $err] >= 0 \
+        && [string first "The deploy stops, so that it does not remove an iRule it did not attach." $err] > 0 \
+        && [virtual_modifies $::CREATED_AFTER] eq {} && [record_writes $::CREATED_AFTER] eq {}} \
+        "unreadable_record_stops_the_deploy: $bad ($err)"
+}
+
+# A failed read of the Virtual Servers changes nothing: the deploy goes on, with one log line.
+set vs [list [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP]]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC] {} 1]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {}} "unreadable_virtual_servers_change_nothing: no modify and no record write"
+assert {[llength [attach_notes]] == 1 && [regexp {^Mideye Shield: could not read the Virtual Servers \(.*not available.*\)\. No iRule was attached or removed\.$} [lindex [attach_notes] 0]]} \
+    "unreadable_virtual_servers_change_nothing: the read line is logged with the error ([attach_notes])"
+assert {$::PWD_AFTER eq $APP} "unreadable_virtual_servers_change_nothing: the deploy is back in its folder"
+
+# The untick of one iRule with a record of three keys (lab test C14): each key loses it and none stays in the record.
+set vs [list \
+    [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP] \
+    [list /Common/vs2 [list $OWN_TRAFFIC] $TCP_HTTP] \
+    [list /Common/vs3 [list $OWN_TRAFFIC] $TCP_HTTP] \
+]
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC /Common/vs2 TRAFFIC /Common/vs3 TRAFFIC]]
+assert {[lsort [virtual_modifies $c]] eq [list "ltm virtual /Common/vs1 rules none" "ltm virtual /Common/vs2 rules none" "ltm virtual /Common/vs3 rules none"]} \
+    "untick_removes_from_every_recorded_key: each of three Virtual Servers loses the iRule ([virtual_modifies $c])"
+assert {[attach_notes] eq [list "Mideye Shield: removed TRAFFIC from /Common/vs1." "Mideye Shield: removed TRAFFIC from /Common/vs2." "Mideye Shield: removed TRAFFIC from /Common/vs3."]} \
+    "untick_removes_from_every_recorded_key: each removal is logged ([attach_notes])"
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records none"]} \
+    "untick_removes_from_every_recorded_key: no key stays in the record ([record_writes $c])"
+
+# Every path gone: the plan still runs, so the record is cleaned.
+set c [attach_deploy {TRAFFIC {}} {} [mrecs /Common/vs1 TRAFFIC]]
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records none"] \
+    && [attach_notes] eq [list "Mideye Shield: /Common/vs1 no longer exists, so it was dropped from the record."]} \
+    "every_path_gone_still_runs_the_plan ([record_writes $c] [attach_notes])"
+
+# Every change has its log line, in path order, each before the change it describes.
+set vs [list \
+    [list /Common/vs1 none $TCP_HTTP] \
+    [list /Common/vs2 [list $OWN_CONNECTION] $TCP_HTTP] \
+    [list /Common/vs3 [list $OWN_CONNECTION] $TCP_HTTP] \
+    [list /Common/vs4 [list $copy] $TCP_HTTP] \
+    [list /Common/vs6 [list $OWN_TRAFFIC] $TCP_HTTP] \
+]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1 /Common/vs4] CONNECTION [list /Common/vs3]] $vs \
+    [mrecs /Common/vs2 CONNECTION /Common/vs5 TRAFFIC /Common/vs6 TRAFFIC] [list unread_vs /Common/vs6]]
+set want [list \
+    "Mideye Shield: attached TRAFFIC to /Common/vs1." \
+    "Mideye Shield: removed CONNECTION from /Common/vs2." \
+    "Mideye Shield: CONNECTION on /Common/vs3 was attached by hand. The iApp now manages it." \
+    "Mideye Shield: did not attach TRAFFIC to /Common/vs4: it has another copy of the iRule." \
+    "Mideye Shield: /Common/vs5 no longer exists, so it was dropped from the record." \
+    "Mideye Shield: did not remove TRAFFIC from /Common/vs6: it could not be read." \
+]
+assert {[attach_notes] eq $want} "every_change_is_logged: the lines are exact ([attach_notes])"
+assert {[virtual_modifies $c] eq [list "ltm virtual /Common/vs1 rules \{ $OWN_TRAFFIC \}" "ltm virtual /Common/vs2 rules none"]} \
+    "every_change_is_logged: only the added and removed Virtual Servers are modified ([virtual_modifies $c])"
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records replace-all-with \{ /Common/vs6 \{ data TRAFFIC \} /Common/vs3 \{ data CONNECTION \} /Common/vs1 \{ data TRAFFIC \} \}"]} \
+    "every_change_is_logged: the record keeps the unread entry and drops the gone and removed ones ([record_writes $c])"
+
+# Each line comes before the change it describes.
+proc seq_index {kind text} {
+    for { set k 0 } { $k < [llength $::SEQ_AFTER] } { incr k } {
+        set e [lindex $::SEQ_AFTER $k]
+        if { [lindex $e 0] eq $kind && [lindex $e 1] eq $text } { return $k }
+    }
+    return -1
+}
+set at_log [seq_index note "Mideye Shield: attached TRAFFIC to /Common/vs1."]
+set at_mod [seq_index change /Common/vs1]
+assert {$at_log >= 0 && $at_log < $at_mod} "every_change_is_logged: the line comes before the modify ($at_log, $at_mod)"
+set at_log [seq_index note "Mideye Shield: removed CONNECTION from /Common/vs2."]
+set at_mod [seq_index change /Common/vs2]
+assert {$at_log >= 0 && $at_log < $at_mod} "every_change_is_logged: the remove line comes before the modify ($at_log, $at_mod)"
+
+# The record write is the last tmsh call the deploy makes.
+set last_call [lindex $::SEQ_AFTER end]
+assert {[lindex $last_call 0] eq "change" && [lindex $last_call 1] eq $REC} "record_written_last: the record write is the last tmsh call ([lindex $last_call 1])"
+set last [lindex $c end]
+assert {[lindex $last 1] eq $REC} "record_written_last: the record is the last object written"
+
+# An owned Virtual Server that carries our iRule is never written, ticked or not.
+set vs [list [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP {app-service /Common/svc.app/svc}]]
+set c [attach_deploy [list TRAFFIC [list /Common/vs1]] $vs MISSING]
+assert {[virtual_modifies $c] eq {} && [record_writes $c] eq {}} "owned_with_our_irule_is_never_modified: ticked and not recorded, no modify and no record entry"
+assert {[attach_notes] eq [list "Mideye Shield: did not attach TRAFFIC to /Common/vs1: another service owns it."]}     "owned_with_our_irule_is_never_modified: the skip is logged ([attach_notes])"
+set c [attach_deploy {TRAFFIC {}} $vs [mrecs /Common/vs1 TRAFFIC]]
+assert {[virtual_modifies $c] eq {}} "owned_with_our_irule_is_never_modified: unticked and recorded, no modify"
+assert {[record_writes $c] eq [list "ltm data-group internal $REC records none"]} "owned_with_our_irule_is_never_modified: the record entry is dropped ([record_writes $c])"
+
+# A status field with no list variable is no ticks: a recorded, ours Virtual Server is removed.
+set vs [list [list /Common/vs1 [list $OWN_TRAFFIC] $TCP_HTTP]]
+set answers $defaults
+lappend answers attach__traffic_status x
+set ::DEPLOY_SPEC {}
+set c [deploy $answers [list $W "" $B "" $S [store_records abc123XYZ] $REC [mrecs /Common/vs1 TRAFFIC]] 1 $vs]
+assert {[virtual_modifies $c] eq [list "ltm virtual /Common/vs1 rules none"]}     "status_without_list_is_no_ticks: the recorded Virtual Server gets a remove ([virtual_modifies $c])"
+
+# --- an Application Service path too long for a rule body ------------------------
+# The embedded body of a rule, as the template holds it before substitution.
+proc embedded_body {var} {
+    set text [join $::tmpl "\n"]
+    set start [string first "set _BODY_$var \{\n" $text]
+    assert {$start >= 0} "the template embeds $var"
+    set start [expr { $start + [string length "set _BODY_$var \{\n"] }]
+    return [string range $text $start [expr { [string first "\n# ----- " $text $start] - 1 }]]
+}
+set long_start /Common/[string repeat n 120].app
+set threw [catch { deploy $defaults "" 1 {} 0 {} [list start $long_start] } err]
+set created_before_refusal $::CREATED_AFTER
+assert {$threw && [string first "Application Service" $err] >= 0 && [string first "characters" $err] >= 0} \
+    "an Application Service name of 120 characters is refused with a message naming the Application Service"
+assert {[lsearch -glob [created_names $created_before_refusal] "ltm rule *"] < 0} \
+    "and no iRule has been created when it stops"
+assert {[regexp {the iRule (\S+) would be (\d+) characters.*\(([^,]+), (\d+) characters\).*, at least (\d+) characters shorter\.$} $err -> refused length path path_length cut]} \
+    "the message names the rule, its size, the path and the characters to cut: $err"
+assert {$length > 65535 && $path eq [string trimleft $long_start /] && $path_length == [string length $path]} \
+    "the size is over the limit and the path is the Application Service's own"
+set uses [regexp -all {__partition__} [embedded_body [string map [list $SUFFIX ""] $refused]]]
+assert {$uses > 0 && $cut == ($length - 65535 + $uses - 1) / $uses} \
+    "the characters to cut are what brings $refused under 65535 at $uses path uses ($cut)"
+assert {$length - $uses * $cut <= 65535 && $length - $uses * ($cut - 1) > 65535} \
+    "and one character less would not be enough"
+
+# The guard is what stops it before mcpd does: without the guard, the box's create refuses the body.
+set from [string first "foreach \{_guard_rule" $implementation]
+set to [string first "# ----- End of size guard -----" $implementation]
+assert {$from > 0 && $to > $from} "the guard can be found in the deploy text"
+set with_guard $implementation
+set implementation "[string range $with_guard 0 [expr { $from - 1 }]][string range $with_guard $to end]"
+set threw [catch { deploy $defaults "" 1 {} 0 {} [list start $long_start] } err]
+set implementation $with_guard
+assert {$threw && [string first "01020057" $err] >= 0} \
+    "without the guard the box refuses the oversize body with 01020057: $err"
 
 finish

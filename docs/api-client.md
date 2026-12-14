@@ -13,10 +13,17 @@ an iRule that sends HTTP requests from inside an iRule event.
   connection to the API.
 - **You choose the helper.** Choose *Install an HSSR helper for me*, or name an
   HSSR iRule and helper that this BIG-IP already runs. The installed objects
-  (`MIDEYE_SHIELD_HSSR`, `MIDEYE_SHIELD_HSSR_helper` and
+  (`MIDEYE_SHIELD_HSSR_<version>`, `MIDEYE_SHIELD_HSSR_helper` and
   `MIDEYE_SHIELD_HSSR_helper_vs`) belong to the Application Service. A
   reconfigure upgrades them, and deleting the service removes them. Do not
   point other applications at them.
+- **Existing mode checks that they exist.** With *Use an existing HSSR
+  helper*, the deploy stops when the HSSR iRule or the helper Virtual Server
+  does not exist, and names the path. It also refuses a path inside this
+  Application Service's own folder, because a reconfigure removes it. If the
+  helper goes away after the deploy, the token request, the score request,
+  the event flush, the sign-in report and the rule-set fetch log
+  `the connect to HSSR helper Virtual Server <path> failed: check that it exists`.
 - **The installed helper takes only sideband connections.** It is enabled on
   no VLAN, and it uses SNAT automap. Give it an IPv4 address, non-routable by
   preference (default `192.0.2.2`, port 9999). The form accepts any IP

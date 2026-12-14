@@ -44,12 +44,13 @@ its own events, so a client is marked twice:
 | `httpContext.method`, `.host`, `.uri` (the request target, query included) | ✓ | ✓ |
 | `httpContext.statusCode` (the origin's answer; HTTP/1.x only) | ✓ | ✓ |
 | `httpContext.userAgent`, `.headers`, `.httpVersion` | ✓ | |
+| `destination.application.id` (the Virtual Server's full path, such as `/Common/vs_portal`) | ✓ | ✓ |
 | `source` (sensor identity) | ✓ | ✓ |
 
 The TCP values are those of the connection's peer, the same as `ipAddress`:
 behind a proxy, they are the proxy's.
 
-A slim event is about 40% the size of a full one (320 bytes against 816 for a
+A slim event is about 43% the size of a full one (377 bytes against 873 for a
 Chrome request, see [Size](#size)), which is what makes
 reporting on all traffic affordable.
 
@@ -136,9 +137,9 @@ target (F5 ID 1407885) and leaves the path out.
 
 If the Shield API answers a batch with a 422 whose body names an unknown field
 (`"type":"extra_forbidden"`), the iRule sends its earlier event
-shape for 24 hours: `destination` (`application` for the host, `resource` for
-the path without its query) and the status inside it, the User-Agent as an
-object, no `httpContext.host` or `.uri`, no `tcpContext`, no
+shape for 24 hours: `destination` (`application` for the Virtual Server,
+`resource` for the path without its query) and the status inside it, the
+User-Agent as an object, no `httpContext.host` or `.uri`, no `tcpContext`, no
 `tlsContext.handshakeMs` and no `sessionHash`. It sets the
 session table key `MIDEYE_SHIELD_TRAFFIC_OLD_SHAPE` for that time. A 422 with
 no readable body sets it for one hour. Any other 422 (a value that is too long,
@@ -221,16 +222,16 @@ Never sent in a hit report: any header, query or cookie value, or any other part
 Every event carries a `source` block naming the observer:
 
 ```
-id    the iApp's sensor id, or the hostname resolved at deploy time,
-      or the runtime hostname
+id    the iApp's sensor id, or this unit's hostname
 type  always "enforcement_point"
 ```
 
-Each unit of an HA pair resolves its own hostname, which is the intent: the
-sensor is the box that saw the request, not the cluster. The deploy-time lookup
-is guarded — an optional telemetry label must never fail a deployment — so it
-can come up empty, and the runtime hostname is the last fallback. Without it a
-default deployment would ship every event unattributed.
+Each unit of an HA pair reports under its own hostname: the sensor is the box
+that saw the request, not the cluster. Config sync copies the iRule text to the
+peer, so the text carries no hostname. Each unit reads its own when the iRule
+loads, from TMM's `tcl_platform(machine)`. If that is empty, `[info hostname]`
+is the last fallback. Without a hostname, a default deployment would send every
+event unattributed.
 
 The type is fixed rather than configurable: a BIG-IP is always an enforcement
 point.
@@ -250,7 +251,7 @@ context and its fallback after a 422 are in
 
 ## Buffering and failure
 
-Events go through the event buffer in `MIDEYE_SHIELD_COMMON`
+Events go through the event buffer in `MIDEYE_SHIELD_EVENT_BUFFER`
 (`_ENQUEUE_EVENT_DEFERRED`, which buffers and leaves the POST to `_FLUSH_IF_DUE`
 on close), named `MIDEYE_SHIELD_TRAFFIC` so that it and the blocked-event
 buffer stay apart. One sideband POST per request would not survive contact
@@ -312,6 +313,12 @@ So three more bounds are in bytes:
 | Whole event | `traffic_max_event` (8192) | Drop the event — later requests still report the slim shape, which carries the JA4 |
 | POST body | `max_batch_bytes` (921600) | Take what fits, leave the rest for the next flush. Clears the 1 MB body limit an ingress commonly defaults to |
 
+The slim event stays within `traffic_max_event` with the widest values the
+device adds: a 45-character address, a 256-character sensor id and a
+256-character Virtual Server name. To keep that room, the request target is
+cut at 960 characters. A sensor id outside printable ASCII is not covered:
+each of its bytes escapes to six.
+
 The buffer is priced by the same numbers: `traffic_max_buffer` events at up to
 `traffic_max_event` bytes each, so the default 5000 reserves at most
 5000 × 8192 bytes = **40.96 MB** across the box: 10.24 MB on each TMM of a box
@@ -320,12 +327,12 @@ on each of four TMMs (bound). It is deliberately not
 clamped; what a device spends on telemetry is the operator's call.
 
 Worst case is not typical. Counted with the real event builder, a Chrome
-request costs 816 bytes on a client's first request and 320 on its others. So
-four slim events to one full one average **419 bytes**: a 419 kB POST body at
-the default batch size, and about 2.1 MB resident at the cap (counted).
+request costs 873 bytes on a client's first request and 377 on its others. So
+four slim events to one full one average **476 bytes**: a 476 kB POST body at
+the default batch size, and about 2.4 MB resident at the cap (counted).
 `tclsh tests/test_event_bounds.tcl` builds these two events and prints their
 lengths. They have the new event shape, with the round trip, the handshake
-time and the session key each at its widest. The 8 kB ceiling is what an attacker
+time and the session key each at its widest, and a 17-character Virtual Server name. The 8 kB ceiling is what an attacker
 choosing their own header names can force, not what ordinary traffic costs.
 `tests/test_event_bounds.tcl` measures the worst case as well as asserting the
 caps.
@@ -342,7 +349,7 @@ connection checks — that is what drains the last partial batch when traffic go
 quiet — and the check reads the TMM's own variables, and returns at once on an
 empty buffer.
 
-`_IS_DUE` in `MIDEYE_SHIELD_COMMON` is the only definition of *due*;
+`_IS_DUE` in `MIDEYE_SHIELD_EVENT_BUFFER` is the only definition of *due*;
 `_FLUSH_IF_DUE` asks it, and the inline path routes through `_FLUSH_IF_DUE`
 too, so the two cannot drift apart. Block reporting flushes the same way:
 inline from the event that refuses the connection, and from `CLIENT_CLOSED` in
